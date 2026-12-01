@@ -138,6 +138,50 @@ def test_prelicensed_is_not_billable_to_medicare_and_fields_stay_blank() -> None
     assert "Not billable" not in unknown["reason"]
 
 
+def test_not_eligible_enrollment_explains_not_billable_unless_the_arrangement_rule_wins() -> None:
+    licensed = credentialing_store.save_subject(
+        "practice-a",
+        {"name": "Testperson Licensed", "kind": "clinician", "active": True, "license_type": "LCSW"},
+        actor="qa",
+    )
+    pre = credentialing_store.save_subject(
+        "practice-a",
+        {"name": "Testperson Matrix", "kind": "clinician", "active": True, "license_type": "LSW"},
+        actor="qa",
+    )
+    commercial = credentialing_store.save_payer("practice-a", {"name": "Sample Payer C", "type": "commercial"}, actor="qa")
+    ma = credentialing_store.save_payer("practice-a", {"name": "Sample Payer B", "type": "medicaid_mco"}, actor="qa")
+    for subject, payer in ((licensed, commercial), (pre, ma)):
+        credentialing_store.save_enrollment(
+            "practice-a",
+            {
+                "subject_id": subject["id"],
+                "payer_id": payer["id"],
+                "status": "not_eligible",
+                "has_expiration": False,
+                "note": "",
+            },
+            actor="qa",
+        )
+    viewed = client.get("/billing/eligibility?on=2026-12-01", headers=_alice()).json()
+
+    def cell(subject: dict, payer: dict) -> dict:
+        return next(item for item in viewed["cells"] if item["subject_id"] == subject["id"] and item["payer_id"] == payer["id"])
+
+    commercial_cell = cell(licensed, commercial)
+    assert commercial_cell["status"] == "not_billable"
+    assert commercial_cell["reason"] == "The credentialing record marks this as not eligible to bill this insurance."
+    assert commercial_cell["billing_program"] == ""
+    ma_cell = cell(pre, ma)
+    assert ma_cell["status"] == "not_billable"
+    assert "None is on file" in ma_cell["reason"]
+    assert "not eligible to bill" not in ma_cell["reason"]
+    assert ma_cell["billing_program"] == ""
+    script = open("app/static/billing.js", encoding="utf-8").read()
+    assert "item.reason" in script
+    assert "row.title" not in script
+
+
 def test_blank_billing_program_uses_payer_type_and_does_not_write_it() -> None:
     pre = credentialing_store.save_subject(
         "practice-a",
