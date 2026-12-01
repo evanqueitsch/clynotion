@@ -445,10 +445,11 @@ def home_items(row: dict[str, Any], *, now: Optional[datetime] = None) -> dict[s
             continue
         desired["gap:" + subject_id] = {
             "title": "No supervisor on file for " + str(subject.get("name") or "this clinician"),
-            "due_at": _due(today - timedelta(days=1)),
+            "due_at": _due(today),
             "href": HOME_HREF,
         }
     named = {str(item.get("id") or ""): item for item in relationships}
+    subjects = row.get("subjects") or {}
     for approval in row.get("payer_approvals") or []:
         if not isinstance(approval, dict) or str(approval.get("status") or "") != "approved":
             continue
@@ -456,7 +457,11 @@ def home_items(row: dict[str, Any], *, now: Optional[datetime] = None) -> dict[s
         if ended is None or ended > window:
             continue
         relationship = named.get(str(approval.get("relationship_id") or ""))
-        supervisee = _name(row, str((relationship or {}).get("subject_id") or ""))
+        subject_id = str((relationship or {}).get("subject_id") or "")
+        subject = subjects.get(subject_id) if isinstance(subjects.get(subject_id), dict) else None
+        if subject is None or subject.get("archived") or subject.get("active", True) is False:
+            continue
+        supervisee = _name(row, subject_id)
         label = _PROGRAMS.get(str(approval.get("program") or ""), "Payer")
         desired["approval:" + str(approval.get("id") or "")] = {
             "title": f"{label} approval for {supervisee or 'a clinician'} ends {ended.isoformat()}",
