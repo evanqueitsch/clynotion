@@ -245,7 +245,7 @@ def test_confirmed_exclusion_banner_and_manual_medicheck() -> None:
 
 def test_schedule_stays_off_and_settings_do_not_run_a_job() -> None:
     health = client.get("/health").json()
-    assert health["version"] == "0.30.9"
+    assert health["version"] == "0.30.10"
     assert health["exclusion_schedule"] == "off"
     assert health["audit_drive"] == "not_configured"
     assert health["sam"] == "not_configured"
@@ -272,6 +272,78 @@ def test_schedule_stays_off_and_settings_do_not_run_a_job() -> None:
     )
     assert saved.status_code == 200
     assert saved.json()["monthly_screening_enabled"] is False
+    assert saved.json()["monthly_detail"].startswith("Off.")
+    assert "first business day of the month at 7:00 AM Eastern" in saved.json()["monthly_detail"]
+    assert "No email is sent." in saved.json()["monthly_detail"]
+    assert saved.json()["integrity_detail"].startswith("Off.")
+
+
+def test_admin_saves_and_clears_the_audit_drive_folder_without_running_a_job() -> None:
+    folder = "DriveFolderExample01"
+    saved = client.put(
+        "/compliance/settings",
+        headers=_alice(),
+        json={
+            "monthly_screening_enabled": True,
+            "integrity_check_enabled": False,
+            "drive_folder_id": folder,
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert body["monthly_screening_enabled"] is True
+    assert body["integrity_check_enabled"] is False
+    assert body["drive_folder_id"] == folder
+    assert body["drive_status"] == "Configured"
+    assert body["monthly_detail"] == (
+        "On. Screening runs on the first business day of the month at 7:00 AM Eastern. No email is sent."
+    )
+    assert body["integrity_detail"] == (
+        "On. The daily check runs after 7:00 AM Eastern. Verify log still runs when you press the button."
+        if body["integrity_check_enabled"]
+        else "Off. The daily check runs only after this is turned on. Verify log still runs when you press the button."
+    )
+    assert body["drive_detail"] == (
+        "A daily copy is sent to the saved Shared Drive folder. Clear the folder id to turn the copy off."
+    )
+    assert compliance_store.screenings("practice-a") == []
+    change = next(
+        item for item in reversed(compliance_store.audit_entries("practice-a")) if item["action"] == "settings_change"
+    )
+    assert change["diff"]["drive_folder_id"]["after"] == folder
+    assert change["diff"]["monthly_screening_enabled"]["after"] == "True"
+    assert "integrity_check_enabled" not in change["diff"]
+    kept = client.put(
+        "/compliance/settings",
+        headers=_alice(),
+        json={"monthly_screening_enabled": True},
+    )
+    assert kept.status_code == 200
+    assert kept.json()["drive_folder_id"] == folder
+    assert kept.json()["integrity_check_enabled"] is False
+    cleared = client.put(
+        "/compliance/settings",
+        headers=_alice(),
+        json={"drive_folder_id": ""},
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["drive_folder_id"] == ""
+    assert cleared.json()["drive_status"] == "Not configured"
+    assert cleared.json()["monthly_screening_enabled"] is True
+    assert cleared.json()["drive_detail"].startswith("No folder is set")
+    rejected = client.put(
+        "/compliance/settings",
+        headers=_alice(),
+        json={"drive_folder_id": "not a folder"},
+    )
+    assert rejected.status_code == 400
+    assert "not a folder" not in rejected.text
+    assert compliance_store.settings("practice-a")["drive_folder_id"] == ""
+    assert compliance_store.screenings("practice-a") == []
+    script = open("app/static/compliance.js", encoding="utf-8").read()
+    assert "Shared Drive folder id" in script
+    assert "drive_folder_id: folderInput.value.trim()" in script
+    assert "personnel folder" in script
 
 
 def test_audit_chain_genesis_verify_and_rejects_edits() -> None:
@@ -415,7 +487,7 @@ def test_login_role_verify_actor_and_audit_csv_includes_the_export() -> None:
     assert exported.status_code == 200
     assert ",export," in exported.text
     settings = client.get("/compliance/settings", headers=_alice()).json()
-    sentence = "Off-box audit copy: " + settings["drive_status"] + ". " + settings["drive_detail"]
+    sentence = "Daily audit copy: " + settings["drive_status"] + ". " + settings["drive_detail"]
     assert sentence.count("Not configured") == 1
 
 
