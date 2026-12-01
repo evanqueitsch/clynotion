@@ -1463,7 +1463,7 @@
   }
 
   function showSection(name) {
-    ["grid", "profiles", "payers", "import"].forEach((item) => {
+    ["grid", "profiles", "payers", "import", "supervision"].forEach((item) => {
       $("cg-" + item + "-section").classList.toggle("hidden", item !== name);
       const tab = $("cg-tab-" + item);
       const selected = item === name;
@@ -1471,6 +1471,7 @@
       tab.classList.toggle("ghost", !selected);
       tab.setAttribute("aria-selected", selected ? "true" : "false");
     });
+    if (name === "supervision" && window.renderSupervision) window.renderSupervision();
   }
 
   async function postFiles(path) {
@@ -1543,13 +1544,15 @@
     const ui = bridge();
     ui.show("credentialing-panel");
     const params = new URLSearchParams((window.location.hash.split("?")[1]) || "");
-    if (!params.get("payer") && !params.get("profile")) {
+    if (!params.get("payer") && !params.get("profile") && params.get("section") !== "supervision") {
       window.history.replaceState({}, "", "/#credentialing");
     }
     setMessage("Loading…");
     try {
       await reload();
-      if (params.get("profile")) {
+      if (params.get("section") === "supervision") {
+        showSection("supervision");
+      } else if (params.get("profile")) {
         showSection("profiles");
         const picker = document.getElementById("cg-profile-pick");
         if (picker) {
@@ -1581,6 +1584,7 @@
   $("cg-tab-profiles").addEventListener("click", () => showSection("profiles"));
   $("cg-tab-payers").addEventListener("click", () => showSection("payers"));
   $("cg-tab-import").addEventListener("click", () => showSection("import"));
+  $("cg-tab-supervision").addEventListener("click", () => showSection("supervision"));
   ["cg-search", "cg-type", "cg-status-filter", "cg-needs", "cg-focus"].forEach((id) => {
     $(id).addEventListener("input", renderGrid);
     $(id).addEventListener("change", () => {

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 from typing import Any, Optional
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
@@ -404,3 +406,96 @@ async def _parsed(
         "changes": plan.changes,
         "summary": plan.summary,
     }
+
+
+def _supervision_error(exc: Exception) -> HTTPException:
+    from app.credentialing.supervision import SupervisionError
+
+    if isinstance(exc, SupervisionError):
+        return HTTPException(status_code=400, detail={"message": str(exc), "field": exc.field})
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/supervision")
+def get_supervision(user: CurrentUser) -> dict[str, Any]:
+    _need(user, CREDENTIALING_MANAGE)
+    from app.credentialing.supervision import supervision_view
+
+    _, row = credentialing_store._load_practice(user.practice_id)
+    view = supervision_view(row)
+    view["can_manage"] = True
+    return view
+
+
+@router.post("/supervision/relationships")
+def post_relationship(body: dict[str, Any], user: CurrentUser) -> dict[str, Any]:
+    _need(user, CREDENTIALING_MANAGE)
+    try:
+        saved = credentialing_store.save_supervisor_relationship(
+            user.practice_id, body, actor=user.email or user.username
+        )
+    except ValueError as exc:
+        raise _supervision_error(exc) from exc
+    return saved
+
+
+@router.put("/supervision/relationships/{relationship_id}")
+def put_relationship(relationship_id: str, body: dict[str, Any], user: CurrentUser) -> dict[str, Any]:
+    _need(user, CREDENTIALING_MANAGE)
+    body["id"] = relationship_id
+    try:
+        saved = credentialing_store.save_supervisor_relationship(
+            user.practice_id, body, actor=user.email or user.username
+        )
+    except ValueError as exc:
+        raise _supervision_error(exc) from exc
+    return saved
+
+
+@router.post("/supervision/approvals")
+def post_approval(body: dict[str, Any], user: CurrentUser) -> dict[str, Any]:
+    _need(user, CREDENTIALING_MANAGE)
+    try:
+        saved = credentialing_store.save_payer_approval(
+            user.practice_id, body, actor=user.email or user.username
+        )
+    except ValueError as exc:
+        raise _supervision_error(exc) from exc
+    return saved
+
+
+@router.put("/supervision/approvals/{approval_id}")
+def put_approval(approval_id: str, body: dict[str, Any], user: CurrentUser) -> dict[str, Any]:
+    _need(user, CREDENTIALING_MANAGE)
+    body["id"] = approval_id
+    try:
+        saved = credentialing_store.save_payer_approval(
+            user.practice_id, body, actor=user.email or user.username
+        )
+    except ValueError as exc:
+        raise _supervision_error(exc) from exc
+    return saved
+
+
+@router.post("/supervision/approvals/{approval_id}/proof")
+async def post_approval_proof(
+    approval_id: str,
+    user: CurrentUser,
+    upload: UploadFile = File(...),
+) -> dict[str, Any]:
+    """Store the file name and hash only. Does not mark the approval Approved."""
+    _need(user, CREDENTIALING_MANAGE)
+    data = await upload.read()
+    if not data or len(data) > 8_000_000:
+        raise HTTPException(status_code=400, detail="Attach a file under 8 MB.")
+    name = re.sub(r"[^A-Za-z0-9._-]", "", upload.filename or "")[:80] or "proof.pdf"
+    try:
+        return credentialing_store.attach_approval_proof(
+            user.practice_id,
+            approval_id,
+            filename=name,
+            digest=hashlib.sha256(data).hexdigest(),
+            size=len(data),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Approval not found.") from exc

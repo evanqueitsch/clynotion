@@ -2,7 +2,9 @@
 
 Status words come from the stored enrollment. They are not a claim that a
 payer has approved billing. PROMISe specialty and group assignment stay blank
-until someone saves them. No supervised-billing arrangement is created here.
+until someone saves them. A pre-licensed clinician stays not billable to Medicare
+or MA/PerformCare unless a billing supervisor and an explicit Approved record
+both cover the date. Nothing here creates that approval.
 """
 
 from __future__ import annotations
@@ -61,20 +63,6 @@ def is_prelicensed(license_type: str) -> Optional[bool]:
     return False
 
 
-def _arrangement_on_file(row: dict[str, Any], subject_id: str, program: str, on: date) -> bool:
-    for item in row.get("supervised_arrangements") or []:
-        if not isinstance(item, dict):
-            continue
-        if str(item.get("subject_id") or "") != subject_id:
-            continue
-        if str(item.get("program") or "") != program or str(item.get("status") or "") != "approved":
-            continue
-        approved = calendar_date(str(item.get("approved_on") or ""))
-        if approved is not None and approved <= on:
-            return True
-    return False
-
-
 def _view_for(enrollment: dict[str, Any], on: date) -> str:
     status = str(enrollment.get("status") or "unknown")
     effective = calendar_date(str(enrollment.get("effective_on") or ""))
@@ -96,6 +84,7 @@ def _view_for(enrollment: dict[str, Any], on: date) -> str:
 
 def matrix_for(practice_id: str, on: date) -> dict[str, Any]:
     from app.credentialing.store import credentialing_store
+    from app.credentialing.supervision import billing_unblocked
 
     _, row = credentialing_store._load_practice(practice_id)
     clinicians = [
@@ -122,7 +111,7 @@ def matrix_for(practice_id: str, on: date) -> dict[str, Any]:
             program = chosen["rule"]
             view = _view_for(enrollment, on)
             reason = ""
-            if pre is True and program in _RESTRICTED and not _arrangement_on_file(row, str(subject.get("id") or ""), program, on):
+            if pre is True and program in _RESTRICTED and not billing_unblocked(row, str(subject.get("id") or ""), program, on):
                 view = "not_billable"
                 reason = (
                     "Not billable. Pre-licensed clinicians cannot bill Medicare or MA/PerformCare "
