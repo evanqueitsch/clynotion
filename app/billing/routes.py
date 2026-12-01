@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
+from datetime import date, datetime, time
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from app.access.permissions import CREDENTIALING_MANAGE, CREDENTIALING_SENSITIVE, HR_RECORDS_MANAGE, QUICKBOOKS_MONEY
@@ -28,6 +32,18 @@ class DigestBody(BaseModel):
 
 class ReturnBody(BaseModel):
     note: str = ""
+
+
+class ReportableBody(BaseModel):
+    subject_id: str
+    kind: str
+    noted_on: str
+
+
+def _reader(user: CurrentUser) -> None:
+    if is_owner(user) or has_permission(user, "tool:billing") or has_permission(user, CREDENTIALING_MANAGE) or has_permission(user, "capability:manage_roles"):
+        return
+    raise HTTPException(status_code=403, detail="You do not have access to that.")
 
 
 def _admin(user: CurrentUser) -> None:
@@ -86,6 +102,96 @@ def _action_items(practice_id: str) -> list[dict[str, str]]:
             }
         )
     return items
+
+
+@router.get("/billing/eligibility")
+def billing_eligibility(user: CurrentUser, on: str = "") -> dict[str, Any]:
+    """Clinician by payer for one date. Reads credentialing. Does not write it."""
+    _reader(user)
+    try:
+        day = date.fromisoformat(on[:10]) if on else date.today()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Use a YYYY-MM-DD date.") from exc
+    from app.credentialing.matrix import matrix_for
+
+    return matrix_for(user.practice_id, day)
+
+
+@router.post("/billing/reportable-changes")
+def post_reportable_change(body: ReportableBody, user: CurrentUser) -> dict[str, Any]:
+    """Open a 30- or 90-day task. Does not change enrollment status."""
+    _reader(user)
+    try:
+        change = credentialing_store.add_reportable_change(
+            user.practice_id,
+            {"subject_id": body.subject_id, "kind": body.kind, "noted_on": body.noted_on},
+            actor=(user.email or user.username or "").strip().lower(),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Clinician not found.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    due = datetime.combine(date.fromisoformat(change["due_on"]), time(17, 0), tzinfo=ZoneInfo("America/New_York"))
+    due_engine.upsert(
+        practice_id=user.practice_id,
+        domain="credentialing",
+        source="reportable-change",
+        title=f"Report {change['kind'].replace('_', ' ')} change",
+        owner_user_id=user.user_id,
+        due_at=due.isoformat(),
+        href="/#billing",
+        source_ref=str(change["id"]),
+        status="open",
+    )
+    return change
+
+
+@router.post("/billing/reportable-changes/{change_id}/proof")
+async def post_reportable_proof(
+    change_id: str,
+    user: CurrentUser,
+    upload: UploadFile = File(...),
+) -> dict[str, Any]:
+    """Attach proof, then close the task. Other changes stay open."""
+    _reader(user)
+    data = await upload.read()
+    if not data or len(data) > 8_000_000:
+        raise HTTPException(status_code=400, detail="Attach a file under 8 MB.")
+    name = re.sub(r"[^A-Za-z0-9._-]", "", upload.filename or "")[:80] or "proof.pdf"
+    try:
+        stored = credentialing_store.attach_reportable_proof(
+            user.practice_id,
+            change_id,
+            filename=name,
+            digest=hashlib.sha256(data).hexdigest(),
+            size=len(data),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Change not found.") from exc
+    due_engine.complete(practice_id=user.practice_id, source="reportable-change", source_ref=change_id)
+    return stored
+
+
+@router.delete("/billing/reportable-changes/{change_id}")
+def delete_reportable_change(change_id: str, user: CurrentUser) -> dict[str, Any]:
+    """Remove one change created here. Enrollment rows are not deleted."""
+    _reader(user)
+    try:
+        removed = credentialing_store.remove_reportable_change(user.practice_id, change_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Change not found.") from exc
+    due_engine.upsert(
+        practice_id=user.practice_id,
+        domain="credentialing",
+        source="reportable-change",
+        title="Reportable change removed",
+        owner_user_id=user.user_id,
+        due_at=datetime.now(ZoneInfo("America/New_York")).isoformat(),
+        href="/#billing",
+        source_ref=change_id,
+        status="cancelled",
+    )
+    return {"id": removed["id"], "removed": True}
 
 
 @router.get("/billing")

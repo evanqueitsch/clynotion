@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -206,6 +207,8 @@ class CredentialingStore:
         row.setdefault("payers", {})
         row.setdefault("enrollments", {})
         row.setdefault("reveal_audit", [])
+        row.setdefault("reportable_changes", [])
+        row.setdefault("supervised_arrangements", [])
         return row
 
     def _load_practice(self, practice_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -519,6 +522,10 @@ class CredentialingStore:
         }
         if "license_state" in body:
             plain["license_state"] = str(body.get("license_state") or "").strip()
+        if body.get("promise_specialty") is not None:
+            plain["promise_specialty"] = str(body.get("promise_specialty") or "").strip()
+        if body.get("group_assignment") is not None:
+            plain["group_assignment"] = str(body.get("group_assignment") or "").strip()
         for key, value in plain.items():
             if current.get(key) != value:
                 changes[key] = {"old": current.get(key) or "", "new": value}
@@ -710,6 +717,11 @@ class CredentialingStore:
                 "updated_at": _now(),
             }
         )
+        if body.get("billing_program") is not None:
+            program = str(body.get("billing_program") or "").strip().lower()
+            if program not in {"", "medicare", "ma", "performcare", "other"}:
+                raise ValueError("Unknown billing program.")
+            current["billing_program"] = program
         if "credentials_expire" in body:
             flag = body.get("credentials_expire")
             if isinstance(flag, bool):
@@ -909,6 +921,73 @@ class CredentialingStore:
             )
         self._save(payload)
         return _public_cell(row, subject, payer)
+
+    def add_reportable_change(
+        self, practice_id: str, body: dict[str, Any], *, actor: str
+    ) -> dict[str, Any]:
+        """Record one address, ownership, or adverse-action change. Does not edit enrollments."""
+        kind = str(body.get("kind") or "").strip().lower()
+        if kind not in {"address", "ownership", "adverse_action"}:
+            raise ValueError("Choose address, ownership, or adverse action.")
+        noted_on = parse_calendar_date(str(body.get("noted_on") or ""))
+        if not noted_on:
+            raise ValueError("Enter the date the change was logged. " + DATE_HINT)
+        payload, row = self._load_practice(practice_id)
+        subject_id = str(body.get("subject_id") or "").strip()
+        subject = row["subjects"].get(subject_id)
+        if not isinstance(subject, dict) or subject.get("archived"):
+            raise KeyError(subject_id)
+        from app.credentialing.matrix import WINDOWS
+
+        days = WINDOWS[kind]
+        change = {
+            "id": "chg-" + uuid.uuid4().hex[:12],
+            "subject_id": subject_id,
+            "kind": kind,
+            "noted_on": noted_on,
+            "due_on": shift_calendar_date(noted_on, days),
+            "days": days,
+            "proof_filename": "",
+            "proof_sha256": "",
+            "proof_size": 0,
+            "actor": actor,
+            "created_at": _now(),
+        }
+        row.setdefault("reportable_changes", []).append(change)
+        self._save(payload)
+        return dict(change)
+
+    def reportable_changes(self, practice_id: str) -> list[dict[str, Any]]:
+        _, row = self._load_practice(practice_id)
+        return [dict(item) for item in (row.get("reportable_changes") or []) if isinstance(item, dict)]
+
+    def attach_reportable_proof(
+        self, practice_id: str, change_id: str, *, filename: str, digest: str, size: int
+    ) -> dict[str, Any]:
+        payload, row = self._load_practice(practice_id)
+        found = next(
+            (item for item in (row.get("reportable_changes") or []) if isinstance(item, dict) and item.get("id") == change_id),
+            None,
+        )
+        if found is None:
+            raise KeyError(change_id)
+        found["proof_filename"] = filename
+        found["proof_sha256"] = digest
+        found["proof_size"] = size
+        self._save(payload)
+        return dict(found)
+
+    def remove_reportable_change(self, practice_id: str, change_id: str) -> dict[str, Any]:
+        """Drop one change this feature stored. Other credentialing rows stay."""
+        payload, row = self._load_practice(practice_id)
+        changes = [item for item in (row.get("reportable_changes") or []) if isinstance(item, dict)]
+        kept = [item for item in changes if item.get("id") != change_id]
+        if len(kept) == len(changes):
+            raise KeyError(change_id)
+        removed = next(item for item in changes if item.get("id") == change_id)
+        row["reportable_changes"] = kept
+        self._save(payload)
+        return dict(removed)
 
     def commit_import(self, practice_id: str, plan: ImportPlan, *, actor: str) -> str:
         if plan.errors:
@@ -1236,6 +1315,8 @@ def _public_subject(row: dict[str, Any]) -> dict[str, Any]:
         "supervisor_id": row.get("supervisor_id") or "",
         "legal_name": row.get("legal_name") or "",
         "service_address": row.get("service_address") or "",
+        "promise_specialty": row.get("promise_specialty") or "",
+        "group_assignment": row.get("group_assignment") or "",
         "active": bool(row.get("active", True)),
         "archived": bool(row.get("archived")),
         "clinician_id": row.get("clinician_id") or "",
