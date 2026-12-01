@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
@@ -38,6 +39,18 @@ def _payer(name: str, payer_type: str, program: str = "") -> dict:
     if program:
         body["billing_program"] = program
     return credentialing_store.save_payer("practice-a", body, actor="qa")
+
+
+EASTERN = ZoneInfo("America/New_York")
+
+
+def _today() -> date:
+    return datetime.now(EASTERN).date()
+
+
+def _bands(payload: dict) -> list:
+    bands = payload.get("bands") or payload
+    return list(bands.get("overdue") or []) + list(bands.get("this_week") or [])
 
 
 def _cell(body: dict, subject: dict, payer: dict) -> dict:
@@ -224,8 +237,12 @@ def test_home_shows_gaps_and_does_not_close_without_a_record_change() -> None:
     supervisor = _person("Sample Supervisor", "LCSW")
     home = client.get("/home", headers=_alice())
     assert home.status_code == 200, home.text
-    gap = next(item for item in home.json()["bands"]["overdue"] if item.get("source_ref") == "gap:" + pre["id"])
+    gap = next(item for item in _bands(home.json()) if item.get("source_ref") == "gap:" + pre["id"])
     assert "Testperson Matrix" in gap["title"]
+    due = datetime.fromisoformat(gap["due_at"])
+    if due.tzinfo is None:
+        due = due.replace(tzinfo=timezone.utc)
+    assert due.astimezone(EASTERN).date() == _today()
     blocked = client.post(f"/due/{gap['obligation_id']}/complete", headers=_alice())
     assert blocked.status_code == 409
     assert any(item.source_ref == "gap:" + pre["id"] for item in due_engine.list_open("practice-a"))
@@ -247,3 +264,107 @@ def test_home_shows_gaps_and_does_not_close_without_a_record_change() -> None:
     refs = {item.get("source_ref") for item in due["overdue"] + due["this_week"]}
     assert "approval:" + near.json()["id"] in refs
     assert "approval:" + far.json()["id"] not in refs
+
+
+def test_ending_the_saved_approval_stops_coverage_without_a_second_row() -> None:
+    pre = _person("Testperson Matrix", "LSW")
+    lcsw = _person("Sample Supervisor", "LCSW")
+    physician = _person("Sample Supervisor", "MD")
+    ma = _payer("Sample Payer B", "medicaid_mco")
+    medicare = _payer("Sample Payer A", "medicare")
+    on = _today().isoformat()
+    yesterday = (_today() - timedelta(days=1)).isoformat()
+    ma_rel = _relate(pre, lcsw, "billing")
+    ma_ok = _approve(ma_rel["id"], "ma", "approved")
+    med_rel = _relate(pre, physician, "billing")
+    med_ok = _approve(med_rel["id"], "medicare", "approved")
+    assert ma_ok.status_code == 200 and med_ok.status_code == 200
+    open_view = client.get("/billing/eligibility?on=" + on, headers=_alice()).json()
+    assert _cell(open_view, pre, ma)["reason"] == ""
+    assert _cell(open_view, pre, medicare)["reason"] == ""
+    ended = client.put(
+        "/credentialing/supervision/approvals/" + ma_ok.json()["id"],
+        headers=_alice(),
+        json={
+            "relationship_id": ma_rel["id"],
+            "program": "ma",
+            "status": "approved",
+            "effective_on": "2026-01-01",
+            "ended_on": yesterday,
+        },
+    )
+    assert ended.status_code == 200, ended.text
+    withdrawn = client.put(
+        "/credentialing/supervision/approvals/" + med_ok.json()["id"],
+        headers=_alice(),
+        json={
+            "relationship_id": med_rel["id"],
+            "program": "medicare",
+            "status": "not_approved",
+            "effective_on": "2026-01-01",
+            "ended_on": "",
+        },
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+    viewed = client.get("/billing/eligibility?on=" + on, headers=_alice()).json()
+    assert _cell(viewed, pre, ma)["status"] == "not_billable"
+    assert _cell(viewed, pre, ma)["reason"] == WHY
+    assert _cell(viewed, pre, medicare)["status"] == "not_billable"
+    assert _cell(viewed, pre, medicare)["reason"] == WHY
+    listed = client.get("/credentialing/supervision", headers=_alice()).json()
+    ma_rows = [item for item in listed["approvals"] if item["id"] == ma_ok.json()["id"]]
+    med_rows = [item for item in listed["approvals"] if item["id"] == med_ok.json()["id"]]
+    assert len(ma_rows) == 1 and ma_rows[0]["ended_on"] == yesterday
+    assert len(med_rows) == 1 and med_rows[0]["status"] == "not_approved"
+    logged = [
+        item
+        for item in compliance_store.audit_entries("practice-a")
+        if item.get("object_type") == "payer_approval" and item.get("object_id") == med_ok.json()["id"] and item.get("action") == "update"
+    ]
+    assert logged
+    assert logged[-1]["diff"]["status"]["new"] == "not_approved"
+    closed = client.put(
+        "/credentialing/supervision/relationships/" + ma_rel["id"],
+        headers=_alice(),
+        json={
+            "subject_id": pre["id"],
+            "supervisor_kind": "staff",
+            "supervisor_subject_id": lcsw["id"],
+            "relationship_type": "billing",
+            "started_on": "2026-01-01",
+            "ended_on": yesterday,
+        },
+    )
+    assert closed.status_code == 200, closed.text
+    again = client.get("/credentialing/supervision", headers=_alice()).json()
+    kept = next(item for item in again["relationships"] if item["id"] == ma_rel["id"])
+    assert kept["ended_on"] == yesterday
+    script = open("app/static/supervision.js", encoding="utf-8").read()
+    assert "Add approval" in script
+    assert "Add a supervisor" in script
+    assert "Saved approval:" in script
+    assert 'method: saved ? "PUT" : "POST"' in script
+    catch = script.split("catch (error)", 1)[1].split("async function renderSupervision", 1)[0]
+    assert "renderSupervision" not in catch
+
+
+def test_archived_clinician_drops_off_home_and_a_real_gap_stays_open() -> None:
+    active = _person("Testperson Other", "LSW")
+    gone = _person("Testperson Matrix", "LSW")
+    physician = _person("Sample Supervisor", "MD")
+    relationship = _relate(gone, physician, "billing")
+    soon = (_today() + timedelta(days=2)).isoformat()
+    approval = _approve(relationship["id"], "medicare", "approved", effective="2026-01-01", ended=soon)
+    assert approval.status_code == 200, approval.text
+    before = client.get("/home", headers=_alice()).json()
+    assert "approval:" + approval.json()["id"] in {item.get("source_ref") for item in _bands(before)}
+    archived = client.post(f"/credentialing/subjects/{gone['id']}/archive", headers=_alice())
+    assert archived.status_code == 200, archived.text
+    after = client.get("/home", headers=_alice()).json()
+    refs = {item.get("source_ref") for item in _bands(after)}
+    assert "approval:" + approval.json()["id"] not in refs
+    assert "gap:" + gone["id"] not in refs
+    assert "gap:" + active["id"] in refs
+    still = next(item for item in due_engine.list_open("practice-a") if item.source_ref == "gap:" + active["id"])
+    assert still.status == "open"
+    assert all(item.source_ref != "approval:" + approval.json()["id"] for item in due_engine.list_open("practice-a"))
