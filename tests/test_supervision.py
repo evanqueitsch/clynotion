@@ -368,3 +368,30 @@ def test_archived_clinician_drops_off_home_and_a_real_gap_stays_open() -> None:
     still = next(item for item in due_engine.list_open("practice-a") if item.source_ref == "gap:" + active["id"])
     assert still.status == "open"
     assert all(item.source_ref != "approval:" + approval.json()["id"] for item in due_engine.list_open("practice-a"))
+
+
+def test_archived_clinician_is_hidden_on_the_supervision_tab_and_kept_in_the_file() -> None:
+    active = _person("Testperson Other", "LSW")
+    gone = _person("Testperson Matrix", "LSW")
+    supervisor = _person("Sample Supervisor", "LCSW")
+    payer = _payer("Sample Payer B", "medicaid_mco")
+    relationship = _relate(gone, supervisor, "billing")
+    approval = _approve(relationship["id"], "ma", "approved")
+    assert approval.status_code == 200, approval.text
+    archived_person = client.post(f"/credentialing/subjects/{gone['id']}/archive", headers=_alice())
+    archived_supervisor = client.post(f"/credentialing/subjects/{supervisor['id']}/archive", headers=_alice())
+    assert archived_person.status_code == 200, archived_person.text
+    assert archived_supervisor.status_code == 200, archived_supervisor.text
+    page = client.get("/credentialing/supervision", headers=_alice()).json()
+    assert all(item["subject_id"] != gone["id"] for item in page["relationships"])
+    assert all(item["id"] != approval.json()["id"] for item in page["approvals"])
+    assert all(item["subject_id"] != gone["id"] for item in page["gaps"])
+    assert all(item["id"] != gone["id"] for item in page["supervisees"])
+    assert all(item["id"] not in {gone["id"], supervisor["id"]} for item in page["supervisors"])
+    assert any(item["subject_id"] == active["id"] for item in page["gaps"])
+    _, row = credentialing_store._load_practice("practice-a")
+    stored = [item for item in row["supervisor_relationships"] if item.get("id") == relationship["id"]]
+    stored_approval = [item for item in row["payer_approvals"] if item.get("id") == approval.json()["id"]]
+    assert stored and stored_approval
+    viewed = client.get("/billing/eligibility?on=" + _today().isoformat(), headers=_alice()).json()
+    assert all(item["subject_id"] != gone["id"] for item in viewed["cells"])
