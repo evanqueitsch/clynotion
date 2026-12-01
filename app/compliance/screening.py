@@ -734,6 +734,23 @@ def resolve_person(
         if latest and str(latest[-1].get("decision") or "") in {"not_the_same_person", "confirmed_exclusion"}:
             continue
         open_ids.append(str(item.get("id") or ""))
+    test_only = False
+    if not chosen:
+        for item in compliance_store.screenings(practice_id):
+            if item.get("kind") != "test" and item.get("source_mode") != "fixture":
+                continue
+            if item.get("result") != "possible_match":
+                continue
+            person_id = str(item.get("person_id") or "")
+            if review_token(practice_id, person_id) != review_id:
+                continue
+            chosen = person_id
+            test_only = True
+            resolutions = compliance_store.resolutions(practice_id)
+            latest = [row for row in resolutions if row.get("result_id") == item.get("id")]
+            if latest and str(latest[-1].get("decision") or "") in {"not_the_same_person", "confirmed_exclusion"}:
+                continue
+            open_ids.append(str(item.get("id") or ""))
     if not chosen:
         raise ScreeningError(404, "That review was not found.")
     last: dict[str, Any] = {"decision": decision}
@@ -747,7 +764,8 @@ def resolve_person(
             audit=False,
             sync=False,
         )
-    sync_review_obligations(practice_id)
+    if not test_only:
+        sync_review_obligations(practice_id)
     note(
         practice_id,
         action="resolve_exclusion",

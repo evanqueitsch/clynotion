@@ -903,14 +903,17 @@ def _record_has_detail(item: dict[str, Any]) -> bool:
     return any(str(row.get(key) or "").strip() for key in ("address", "state", "city", "record_status", "exclusion_date", "agency"))
 
 
-def review_packets(practice_id: str) -> list[dict[str, Any]]:
-    """Open official possible matches, grouped by person. Test rows are omitted."""
+def review_packets(practice_id: str, *, test_only: bool = False) -> list[dict[str, Any]]:
+    """Open possible matches, grouped by person. Official and test rows stay separate."""
     resolutions = compliance_store.resolutions(practice_id)
     grouped: dict[str, list[dict[str, Any]]] = {}
     for item in compliance_store.screenings(practice_id):
-        if item.get("kind") == "test" or item.get("source_mode") == "fixture":
+        is_test = item.get("kind") == "test" or item.get("source_mode") == "fixture"
+        if test_only != is_test:
             continue
-        if item.get("result") != "possible_match" or item.get("source_mode") != "official":
+        if item.get("result") != "possible_match":
+            continue
+        if not test_only and item.get("source_mode") != "official":
             continue
         if _decision(str(item.get("id") or ""), resolutions) in _CLOSED:
             continue
@@ -930,11 +933,15 @@ def review_packets(practice_id: str) -> list[dict[str, Any]]:
             rendered.append(_packet_for(practice_id, item, staff))
         _mark_same_hhs_record(rendered)
         read = _person_read(rendered)
+        header = _header(staff.get("name") or name, lists)
+        if test_only:
+            header = "TEST record. " + header
         packets.append(
             {
                 "review_id": review_token(practice_id, person_id),
                 "name": staff.get("name") or name,
-                "header": _header(staff.get("name") or name, lists),
+                "header": header,
+                "test_record": test_only,
                 "likelihood": read["likelihood"],
                 "summary": read["summary"],
                 "lists": rendered,
