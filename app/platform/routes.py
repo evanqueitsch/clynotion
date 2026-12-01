@@ -392,8 +392,10 @@ def _home_payload(user: CurrentUser) -> HomeOut:
 
         if "tool:credentialing" in permissions_for(user):
             from app.credentialing.reminders import sync_reminders
+            from app.credentialing.supervision import sync_supervisor_home
 
             sync_reminders(user.practice_id, user.user_id)
+            sync_supervisor_home(user.practice_id, user.user_id)
             raw = due_engine.bands(user.practice_id)
             bands = HomeBandsOut(
                 overdue=[
@@ -418,8 +420,10 @@ def _home_payload(user: CurrentUser) -> HomeOut:
         )
     # Home reads the due register. Credentialing reminders are included for Admins.
     from app.credentialing.reminders import sync_reminders
+    from app.credentialing.supervision import sync_supervisor_home
 
     sync_reminders(user.practice_id, user.user_id)
+    sync_supervisor_home(user.practice_id, user.user_id)
     onboarding_store.reconcile_due(
         practice_id=user.practice_id, owner_user_id=user.user_id
     )
@@ -471,6 +475,9 @@ def current_practice(user: CurrentUser) -> PracticeOut:
 
 @router.get("/due", response_model=HomeBandsOut)
 def due_bands(user: CurrentUser) -> HomeBandsOut:
+    from app.credentialing.supervision import sync_supervisor_home
+
+    sync_supervisor_home(user.practice_id, user.user_id)
     onboarding_store.reconcile_due(
         practice_id=user.practice_id, owner_user_id=user.user_id
     )
@@ -499,6 +506,11 @@ def complete_obligation(obligation_id: str, user: CurrentUser) -> ObligationOut:
         raise HTTPException(
             status_code=409,
             detail="This task stays open until proof is attached on the Billing page.",
+        )
+    if ob.source == "supervisor-record":
+        raise HTTPException(
+            status_code=409,
+            detail="This stays on Home until the supervision record changes. Open it and save the supervisor or the approval dates.",
         )
     done = due_engine.complete_by_id(obligation_id, practice_id=user.practice_id)
     if done is None:

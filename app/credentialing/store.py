@@ -209,6 +209,8 @@ class CredentialingStore:
         row.setdefault("reveal_audit", [])
         row.setdefault("reportable_changes", [])
         row.setdefault("supervised_arrangements", [])
+        row.setdefault("supervisor_relationships", [])
+        row.setdefault("payer_approvals", [])
         return row
 
     def _load_practice(self, practice_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1001,6 +1003,117 @@ class CredentialingStore:
         row["reportable_changes"] = kept
         self._save(payload)
         return dict(removed)
+
+    def save_supervisor_relationship(
+        self, practice_id: str, body: dict[str, Any], *, actor: str
+    ) -> dict[str, Any]:
+        from app.credentialing.supervision import prepare_relationship, public_relationship
+
+        payload, row = self._load_practice(practice_id)
+        prepared, diff = prepare_relationship(row, body)
+        items = [item for item in (row.get("supervisor_relationships") or []) if isinstance(item, dict)]
+        current = next((item for item in items if item.get("id") == prepared["id"]), None)
+        creating = current is None
+        if creating:
+            current = {}
+            items.append(current)
+        current.clear()
+        current.update(prepared)
+        row["supervisor_relationships"] = items
+        self._save(payload)
+        self._audit_supervision(
+            practice_id,
+            action="create" if creating else "update",
+            object_type="supervisor_relationship",
+            object_id=str(prepared["id"]),
+            actor=actor,
+            diff=diff,
+        )
+        return public_relationship(row, current)
+
+    def save_payer_approval(
+        self, practice_id: str, body: dict[str, Any], *, actor: str
+    ) -> dict[str, Any]:
+        from app.credentialing.supervision import prepare_approval, public_approval
+
+        payload, row = self._load_practice(practice_id)
+        prepared, diff = prepare_approval(row, body)
+        items = [item for item in (row.get("payer_approvals") or []) if isinstance(item, dict)]
+        current = next((item for item in items if item.get("id") == prepared["id"]), None)
+        creating = current is None
+        if creating:
+            current = {}
+            items.append(current)
+        proof = {
+            "proof_filename": (current or {}).get("proof_filename") or "",
+            "proof_sha256": (current or {}).get("proof_sha256") or "",
+            "proof_size": (current or {}).get("proof_size") or 0,
+        }
+        current.clear()
+        current.update(prepared)
+        current.update(proof)
+        row["payer_approvals"] = items
+        self._save(payload)
+        self._audit_supervision(
+            practice_id,
+            action="create" if creating else "update",
+            object_type="payer_approval",
+            object_id=str(prepared["id"]),
+            actor=actor,
+            diff=diff,
+        )
+        return public_approval(current)
+
+    def attach_approval_proof(
+        self, practice_id: str, approval_id: str, *, filename: str, digest: str, size: int
+    ) -> dict[str, Any]:
+        from app.credentialing.supervision import public_approval
+
+        payload, row = self._load_practice(practice_id)
+        found = next(
+            (
+                item
+                for item in (row.get("payer_approvals") or [])
+                if isinstance(item, dict) and item.get("id") == approval_id
+            ),
+            None,
+        )
+        if found is None:
+            raise KeyError(approval_id)
+        found["proof_filename"] = filename
+        found["proof_sha256"] = digest
+        found["proof_size"] = size
+        self._save(payload)
+        self._audit_supervision(
+            practice_id,
+            action="update",
+            object_type="payer_approval",
+            object_id=approval_id,
+            actor="",
+            diff={"proof_attached": True},
+        )
+        return public_approval(found)
+
+    def _audit_supervision(
+        self,
+        practice_id: str,
+        *,
+        action: str,
+        object_type: str,
+        object_id: str,
+        actor: str,
+        diff: dict[str, Any],
+    ) -> None:
+        from app.compliance.audit_chain import note_from_request
+
+        note_from_request(
+            practice_id,
+            action=action,
+            object_type=object_type,
+            object_id=object_id,
+            actor=actor,
+            diff=diff,
+        )
 
     def commit_import(self, practice_id: str, plan: ImportPlan, *, actor: str) -> str:
         if plan.errors:

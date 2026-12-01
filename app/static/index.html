@@ -990,6 +990,7 @@
         <button type="button" id="cg-tab-profiles" class="ghost">Profiles</button>
         <button type="button" id="cg-tab-payers" class="ghost">Payers</button>
         <button type="button" id="cg-tab-import" class="ghost">Import / export</button>
+        <button type="button" id="cg-tab-supervision" class="ghost">Supervision</button>
       </div>
       <p class="status" id="cg-status"></p>
       <div id="cg-grid-section">
@@ -1027,6 +1028,7 @@
       </div>
       <div id="cg-profiles-section" class="hidden"></div>
       <div id="cg-payers-section" class="hidden"></div>
+      <div id="cg-supervision-section" class="hidden"></div>
       <div id="cg-import-section" class="hidden">
         <p class="meta">Upload payers.csv, people.csv, and/or grid.csv. A payers-only file updates the playbook and does not change people or enrollments. Nothing is saved until you confirm. The encrypted file is backed up first.</p>
         <p class="meta">Preferred payers.csv header: payer, family_members, type, accepts_licenses, notes, electronic_payer_id, practice_network, practice_network_note. The first five columns still work. Blank cells do not erase stored notes, licenses, payer IDs, or network status. A blank payer name with how-to text continues the previous payer. A linked alias matches on a later payers-only import and updates the kept payer.</p>
@@ -1290,12 +1292,13 @@
 
     <footer>Clynotion</footer>
   </main>
-  <script src="/static/credentialing.js?v=0.30.14"></script>
-  <script src="/static/billing.js?v=0.30.14"></script>
+  <script src="/static/credentialing.js?v=0.30.15"></script>
+  <script src="/static/supervision.js?v=0.30.15"></script>
+  <script src="/static/billing.js?v=0.30.15"></script>
   <script src="/static/employee.js?v=0.24.4"></script>
   <script src="/static/denials.js?v=0.21.0"></script>
   <script src="/static/hiring.js?v=0.30.4"></script>
-  <script src="/static/compliance.js?v=0.30.14"></script>
+  <script src="/static/compliance.js?v=0.30.15"></script>
   <script>
     const state = {
       token: null,
@@ -2804,7 +2807,7 @@
         }
       };
       actions.appendChild(openBtn);
-      if (ob.source !== "reportable-change") actions.appendChild(doneBtn);
+      if (ob.source !== "reportable-change" && ob.source !== "supervisor-record") actions.appendChild(doneBtn);
       row.appendChild(left);
       row.appendChild(actions);
       return row;
