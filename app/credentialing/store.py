@@ -717,11 +717,24 @@ class CredentialingStore:
                 "updated_at": _now(),
             }
         )
-        if body.get("billing_program") is not None:
+        if "billing_program" in body and body.get("billing_program") is not None:
             program = str(body.get("billing_program") or "").strip().lower()
             if program not in {"", "medicare", "ma", "performcare", "other"}:
                 raise ValueError("Unknown billing program.")
-            current["billing_program"] = program
+            old_program = current.get("billing_program")
+            old_norm = "" if old_program is None else str(old_program)
+            if program != old_norm and not (program == "" and old_program is None):
+                current["billing_program"] = program
+                from app.compliance.audit_chain import note_from_request
+
+                note_from_request(
+                    practice_id,
+                    action="update",
+                    object_type="payer_billing_program",
+                    object_id=payer_id,
+                    actor=actor,
+                    diff={"billing_program": {"old": old_norm, "new": program}},
+                )
         if "credentials_expire" in body:
             flag = body.get("credentials_expire")
             if isinstance(flag, bool):
@@ -1362,6 +1375,7 @@ def _public_payer(row: dict[str, Any]) -> dict[str, Any]:
         "electronic_payer_id": str(row.get("electronic_payer_id") or "").strip(),
         "practice_network": _practice_network(row.get("practice_network"), strict=False),
         "practice_network_note": str(row.get("practice_network_note") or "").strip(),
+        "billing_program": str(row.get("billing_program") or ""),
         "aliases": [str(item).strip() for item in (row.get("aliases") or []) if str(item).strip()],
         "merged_into": str(row.get("merged_into") or ""),
     }

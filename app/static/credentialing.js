@@ -1249,7 +1249,16 @@
       expireDefault.appendChild(option);
     });
     form.appendChild(name.wrap);
+    const program = document.createElement("select");
+    program.id = "cg-payer-program";
+    [["", "Leave unset"], ["medicare", "Medicare"], ["ma", "MA"], ["performcare", "PerformCare"], ["other", "Other"]].forEach((pair) => {
+      const option = document.createElement("option");
+      option.value = pair[0];
+      option.textContent = pair[1];
+      program.appendChild(option);
+    });
     form.appendChild(labeled("Type", type));
+    form.appendChild(labeled("Billing program", program));
     form.appendChild(electronic.wrap);
     form.appendChild(labeled("Practice network", network));
     form.appendChild(networkNote.wrap);
@@ -1274,6 +1283,7 @@
       const body = {
         name: name.input.value.trim(),
         type: type.value,
+        billing_program: program.value,
         electronic_payer_id: electronic.input.value.trim(),
         practice_network: network.value || "unknown",
         practice_network_note: networkNote.input.value.trim(),
@@ -1312,6 +1322,7 @@
       parent.input.value = "";
       counties.input.value = "";
       type.selectedIndex = 0;
+      program.value = "";
       expireDefault.value = "";
       aliasNote.textContent = "";
       aliasNote.classList.add("hidden");
@@ -1324,6 +1335,7 @@
     const fillForm = (payer) => {
       name.input.value = payer.name;
       type.value = payer.type;
+      program.value = payer.billing_program || "";
       electronic.input.value = payer.electronic_payer_id || "";
       network.value = payer.practice_network || "unknown";
       networkNote.input.value = payer.practice_network_note || "";

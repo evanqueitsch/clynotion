@@ -496,10 +496,10 @@ def complete_obligation(obligation_id: str, user: CurrentUser) -> ObligationOut:
     if not visible.overdue and not visible.this_week:
         raise HTTPException(status_code=404, detail="obligation not found")
     if ob.source == "reportable-change":
-        from app.credentialing.matrix import change_has_proof
-
-        if not change_has_proof(user.practice_id, ob.source_ref):
-            raise HTTPException(status_code=409, detail="Attach proof of submission before closing this task.")
+        raise HTTPException(
+            status_code=409,
+            detail="This task stays open until proof is attached on the Billing page.",
+        )
     done = due_engine.complete_by_id(obligation_id, practice_id=user.practice_id)
     if done is None:
         raise HTTPException(status_code=404, detail="obligation not found")
