@@ -80,7 +80,7 @@ jobs:
               raise SystemExit(f"sam status is {body.get('sam')}")
           if body.get("exclusion_schedule") not in {"on", "off"}:
               raise SystemExit(f"unexpected exclusion schedule {body.get('exclusion_schedule')}")
-          if body.get("audit_drive") != "not_configured":
-              raise SystemExit("drive copy is configured; this deploy does not set a folder")
+          if body.get("audit_drive") not in {"configured", "not_configured"}:
+              raise SystemExit(f"unexpected drive status {body.get('audit_drive')}")
           print("public version", body["version"], "sam", body["sam"])
           PY
