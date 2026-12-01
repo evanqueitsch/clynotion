@@ -245,7 +245,7 @@ def test_confirmed_exclusion_banner_and_manual_medicheck() -> None:
 
 def test_schedule_stays_off_and_settings_do_not_run_a_job() -> None:
     health = client.get("/health").json()
-    assert health["version"] == "0.30.8"
+    assert health["version"] == "0.30.9"
     assert health["exclusion_schedule"] == "off"
     assert health["audit_drive"] == "not_configured"
     assert health["sam"] == "not_configured"
@@ -610,8 +610,75 @@ def test_roster_run_writes_one_count_summary() -> None:
     assert "Person id" not in script
     assert "YYYY-MM" not in script
     assert "Screening history" in script
+    assert "See earlier screening history" in script
+    assert "Look up earlier checks" in script
+    assert "TEST record. Not a real staff member." in script
     assert "SAM.gov's listing doesn't include this field." in script
     assert "Same person — confirmed exclusion" in script
+
+
+def test_test_match_uses_the_review_card_and_requires_a_reason() -> None:
+    """A TEST possible match decides through the same review path and does not touch a real result."""
+    from app.compliance.review import review_token
+
+    credentialing_store.save_subject(
+        "practice-a",
+        {"name": "Testperson Alpha", "kind": "clinician", "active": True},
+        actor="qa",
+    )
+    person_id = next(item["person_id"] for item in roster("practice-a") if item["name"] == "Testperson Alpha")
+    real = run_screening(
+        "practice-a",
+        "qa",
+        person_ids=[person_id],
+        lists=_lists([ListedPerson(last="Alpha", first="Testperson", kind="1128a1")]),
+    )
+    real_id = next(item["id"] for item in real["results"] if item["result"] == "possible_match")
+    created = client.post("/compliance/test-hires", headers=_alice())
+    assert created.status_code == 200, created.text
+    hire_id = created.json()["id"]
+    matched = client.post(
+        "/compliance/screening/fixture",
+        headers=_alice(),
+        json={"person_id": f"hire:{hire_id}"},
+    )
+    assert matched.status_code == 200, matched.text
+    opened = client.get("/compliance/reviews/open", headers=_alice())
+    assert opened.status_code == 200, opened.text
+    body = opened.json()
+    assert all(not item.get("test_record") for item in body["people"])
+    assert all(item["review_id"] != review_token("practice-a", f"hire:{hire_id}") for item in body["people"])
+    test_card = next(item for item in body["test_people"] if item["review_id"] == review_token("practice-a", f"hire:{hire_id}"))
+    assert test_card["header"].startswith("TEST record.")
+    assert test_card["test_record"] is True
+    before = [item for item in compliance_store.resolutions("practice-a") if item.get("result_id") == matched.json()["id"]]
+    empty = client.post(
+        "/compliance/reviews/decide",
+        headers=_alice(),
+        json={"review_id": test_card["review_id"], "decision": "not_the_same_person", "note": "  "},
+    )
+    assert empty.status_code == 400, empty.text
+    assert "short reason" in empty.text.casefold()
+    assert [item for item in compliance_store.resolutions("practice-a") if item.get("result_id") == matched.json()["id"]] == before
+    saved = client.post(
+        "/compliance/reviews/decide",
+        headers=_alice(),
+        json={"review_id": test_card["review_id"], "decision": "not_the_same_person", "note": "Synthetic test only"},
+    )
+    assert saved.status_code == 200, saved.text
+    stored = next(item for item in compliance_store.screenings("practice-a") if item["id"] == matched.json()["id"])
+    assert stored["result"] == "possible_match"
+    decision = [item for item in compliance_store.resolutions("practice-a") if item.get("result_id") == matched.json()["id"]][-1]
+    assert decision["decision"] == "not_the_same_person"
+    assert decision["note"] == "Synthetic test only"
+    real_row = next(item for item in compliance_store.screenings("practice-a") if item["id"] == real_id)
+    assert real_row["result"] == "possible_match"
+    real_notes = [item.get("note") for item in compliance_store.resolutions("practice-a") if item.get("result_id") == real_id]
+    assert "Synthetic test only" not in real_notes
+    home_refs = [item.source_ref for item in due_engine.list_open("practice-a") if item.source == "exclusion-review"]
+    assert f"hire:{hire_id}" not in home_refs
+    again = client.get("/compliance/reviews/open", headers=_alice()).json()
+    assert all(item["review_id"] != test_card["review_id"] for item in again.get("test_people") or [])
 
 
 def test_review_groups_lists_and_compares_without_changing_a_decision() -> None:

@@ -106,16 +106,22 @@
     }
   }
 
-  function renderReviews(root, reviews) {
+  function renderReviews(root, reviews, mode) {
     const people = (reviews && reviews.people) || [];
     if (!people.length) return;
     const heading = document.createElement("h3");
-    heading.textContent = "Possible matches to review";
+    heading.textContent = mode === "test" ? "TEST possible matches" : "Possible matches to review";
     root.appendChild(heading);
     people.forEach(function (person) {
       const card = document.createElement("section");
       card.className = "review-card";
       card.id = "review-" + String(person.review_id || "");
+      if (mode === "test" || person.test_record) {
+        const badge = document.createElement("p");
+        badge.className = "meta";
+        badge.textContent = "TEST record. Not a real staff member.";
+        card.appendChild(badge);
+      }
       const header = document.createElement("h3");
       header.textContent = person.header || "";
       card.appendChild(header);
@@ -401,14 +407,19 @@
       root.appendChild(loading);
     }
     renderReviews(root, reviews);
-
+    const reopenTools = keepQaOpen;
+    const historyBlock = document.createElement("div");
     const historyHead = document.createElement("h3");
     historyHead.textContent = "Screening history";
-    root.appendChild(historyHead);
+    historyBlock.appendChild(historyHead);
     const historyNote = document.createElement("p");
     historyNote.className = "meta";
     historyNote.textContent = "Earlier checks, a screening for one person, and a saved PA Medicheck result.";
-    root.appendChild(historyNote);
+    historyBlock.appendChild(historyNote);
+    const lookup = document.createElement("details");
+    const lookupSummary = document.createElement("summary");
+    lookupSummary.textContent = "Look up earlier checks";
+    lookup.appendChild(lookupSummary);
 
     const people = (roster.people || []).map(function (item) {
       return { value: item.person_id, text: item.name };
@@ -443,7 +454,7 @@
     filters.appendChild(button("Download PDF", "ghost", function () {
       download("/compliance/screening/export.pdf");
     }));
-    root.appendChild(filters);
+    lookup.appendChild(filters);
 
     const runBox = document.createElement("div");
     const runLabel = document.createElement("p");
@@ -465,7 +476,8 @@
         ui().setStatus($("screening-status"), error.message, "error");
       }
     }));
-    root.appendChild(runBox);
+    lookup.appendChild(runBox);
+    historyBlock.appendChild(lookup);
 
     const manual = document.createElement("form");
     manual.className = "cg-form";
@@ -495,16 +507,16 @@
       }
       await openScreening();
     }));
-    root.appendChild(manual);
+    lookup.appendChild(manual);
 
     const rows = document.createElement("div");
     rows.className = "due-list";
-    root.appendChild(rows);
+    historyBlock.appendChild(rows);
     drawRows(rows, (history.results || []).filter(function (item) { return item.kind !== "test"; }), history.resolutions || []);
 
     const qa = document.createElement("details");
     qa.className = "qa-tools";
-    if (keepQaOpen) qa.open = true;
+    if (reopenTools) qa.open = true;
     keepQaOpen = false;
     const qaSummary = document.createElement("summary");
     qaSummary.textContent = "QA tools (test records only)";
@@ -513,6 +525,7 @@
     qaLabel.className = "meta";
     qaLabel.textContent = "Fake records used only to test this feature; not real staff.";
     qa.appendChild(qaLabel);
+    renderReviews(qa, { people: (reviews && reviews.test_people) || [] }, "test");
     const rosterRun = document.createElement("div");
     const rosterHelp = document.createElement("p");
     rosterHelp.className = "meta";
@@ -615,7 +628,19 @@
         drawRows(testRows, (testHistory.results || []).filter(function (item) { return item.kind === "test"; }), testHistory.resolutions || [], roster.test_people || []);
       });
     }
-    root.appendChild(qa);
+    historyBlock.appendChild(qa);
+    if (((reviews && reviews.people) || []).length) {
+      const earlier = document.createElement("details");
+      earlier.className = "earlier-history";
+      if (reopenTools) earlier.open = true;
+      const earlierSummary = document.createElement("summary");
+      earlierSummary.textContent = "See earlier screening history";
+      earlier.appendChild(earlierSummary);
+      earlier.appendChild(historyBlock);
+      root.appendChild(earlier);
+    } else {
+      root.appendChild(historyBlock);
+    }
 
     const wanted = (window.location.hash.split("review=")[1] || "").split("&")[0];
     if (wanted) {
@@ -653,17 +678,6 @@
       }
       text.textContent = bits.join(" — ");
       row.appendChild(text);
-      if (testPeople && item.result === "possible_match" && !decided[item.id]) {
-        const note = document.createElement("input");
-        note.placeholder = "Note";
-        row.appendChild(note);
-        row.appendChild(button("Not the same person", "ghost", function () {
-          resolve(item.id, "not_the_same_person", note.value);
-        }));
-        row.appendChild(button("Confirmed exclusion", "primary", function () {
-          resolve(item.id, "confirmed_exclusion", note.value);
-        }));
-      }
       root.appendChild(row);
     });
     if (!results.length) {

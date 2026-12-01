@@ -263,7 +263,10 @@ def post_sam_retry(body: SamRetryBody, user: CurrentUser) -> dict[str, Any]:
     from app.compliance.review import refresh_sam_details, review_packets
 
     refresh_sam_details(user.practice_id, review_id=body.review_id)
-    return {"people": review_packets(user.practice_id)}
+    return {
+        "people": review_packets(user.practice_id),
+        "test_people": review_packets(user.practice_id, test_only=True),
+    }
 
 
 @router.post("/compliance/reviews/decide")
@@ -304,12 +307,14 @@ def get_open_reviews(user: CurrentUser) -> dict[str, Any]:
     sync_review_obligations(user.practice_id)
     try:
         people = review_packets(user.practice_id)
+        test_people = review_packets(user.practice_id, test_only=True)
     except Exception:
         from app.compliance.sources import logger
 
         logger.warning("reviews_open reason=packet_failed")
         people = []
-    return {"people": people}
+        test_people = []
+    return {"people": people, "test_people": test_people}
 
 
 @router.post("/compliance/medicheck/manual")
