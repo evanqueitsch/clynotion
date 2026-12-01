@@ -117,6 +117,35 @@ def billing_eligibility(user: CurrentUser, on: str = "") -> dict[str, Any]:
     return matrix_for(user.practice_id, day)
 
 
+@router.get("/billing/reportable-changes")
+def list_reportable_changes(user: CurrentUser) -> dict[str, Any]:
+    """Open reportable changes and the clinicians who can be selected. No enrollment edits."""
+    _reader(user)
+    _, row = credentialing_store._load_practice(user.practice_id)
+    names = {
+        str(item.get("id") or ""): str(item.get("name") or "")
+        for item in (row.get("subjects") or {}).values()
+        if isinstance(item, dict) and item.get("kind") == "clinician" and not item.get("archived")
+    }
+    changes = []
+    for item in credentialing_store.reportable_changes(user.practice_id):
+        if str(item.get("proof_sha256") or "").strip():
+            continue
+        changes.append(
+            {
+                "id": item.get("id") or "",
+                "subject_id": item.get("subject_id") or "",
+                "clinician": names.get(str(item.get("subject_id") or ""), ""),
+                "kind": item.get("kind") or "",
+                "noted_on": item.get("noted_on") or "",
+                "due_on": item.get("due_on") or "",
+                "days": item.get("days") or 0,
+            }
+        )
+    clinicians = [{"id": key, "name": value} for key, value in sorted(names.items(), key=lambda pair: pair[1].casefold())]
+    return {"changes": changes, "clinicians": clinicians}
+
+
 @router.post("/billing/reportable-changes")
 def post_reportable_change(body: ReportableBody, user: CurrentUser) -> dict[str, Any]:
     """Open a 30- or 90-day task. Does not change enrollment status."""
@@ -206,7 +235,7 @@ def billing_home(user: CurrentUser) -> dict[str, Any]:
         "obligations": _billing_obligations(user.practice_id),
         "links": [
             {"name": "Credentialing grid", "href": "/#credentialing"},
-            {"name": "Eligibility", "href": "/#eligibility"},
+            {"name": "Coverage check (not the payer matrix)", "href": "/#eligibility"},
         ],
         "employee_changes": employees_store.recent_changes(user.practice_id),
         "employee_pending": employees_store.pending_queue(user.practice_id, reveal=False),

@@ -670,6 +670,15 @@
     .cg-payer-name { flex: 1 1 auto; }
     details > summary { cursor: pointer; margin: 0.6rem 0; }
     .exclusion-banner { background: #f3d0d0; color: #8b2e2e; font-weight: 700; padding: 0.65rem 0.8rem; border-radius: 8px; margin: 0.4rem 0; }
+    #billing-matrix { overflow-x: auto; }
+    #billing-matrix table { border-collapse: collapse; width: max-content; min-width: 100%; }
+    #billing-matrix th, #billing-matrix td {
+      text-align: left; padding: 0.4rem 0.65rem; vertical-align: top;
+      border-bottom: 1px solid var(--line, #e4e4e4); white-space: nowrap;
+    }
+    #billing-matrix th:nth-child(9), #billing-matrix td:nth-child(9) {
+      white-space: normal; min-width: 18rem; max-width: 24rem;
+    }
   </style>
 </head>
 <body>
@@ -831,7 +840,7 @@
         <h2 style="margin:0;">Eligibility</h2>
         <button class="ghost" id="btn-eligibility-home" type="button" style="padding:0.45rem 0.9rem;font-size:0.85rem;">Clynotion home</button>
       </div>
-      <p class="meta">Record that coverage was checked. This does not bill anyone.</p>
+      <p class="meta">This is a coverage check for one case. It is not the payer eligibility matrix. That matrix is on Billing.</p>
       <label for="elig-case">Case code</label>
       <input id="elig-case" type="text" placeholder="HFC-1042" />
       <label for="elig-date">Service date (YYYY-MM-DD)</label>
@@ -909,11 +918,15 @@
       <p class="meta">Credentialing follow-ups, encounter reconciliation, and claims aging. Claims stay in SimplePractice.</p>
       <p class="status" id="billing-status"></p>
       <div id="billing-links" class="cg-actions"></div>
-      <h3>Payer eligibility</h3>
+      <h3>Payer eligibility matrix</h3>
+      <p class="meta">This is each clinician and payer from credentialing. It is not the Eligibility coverage-check page.</p>
       <p class="meta" id="billing-matrix-note"></p>
       <label>On this date <input id="billing-matrix-date" type="date" /></label>
       <button class="ghost" id="billing-matrix-load" type="button">Show matrix</button>
       <div id="billing-matrix"></div>
+      <h3>Report a change</h3>
+      <p class="meta">Address and adverse action are due in 30 days. Ownership is due in 90 days. The task stays open until you attach proof here.</p>
+      <div id="billing-changes"></div>
       <h3>Needs action</h3>
       <div id="billing-actions" class="due-list"></div>
       <h3>Billing obligations</h3>
@@ -1277,12 +1290,12 @@
 
     <footer>Clynotion</footer>
   </main>
-  <script src="/static/credentialing.js?v=0.19.9"></script>
-  <script src="/static/billing.js?v=0.30.11"></script>
+  <script src="/static/credentialing.js?v=0.30.12"></script>
+  <script src="/static/billing.js?v=0.30.12"></script>
   <script src="/static/employee.js?v=0.24.4"></script>
   <script src="/static/denials.js?v=0.21.0"></script>
   <script src="/static/hiring.js?v=0.30.4"></script>
-  <script src="/static/compliance.js?v=0.30.11"></script>
+  <script src="/static/compliance.js?v=0.30.12"></script>
   <script>
     const state = {
       token: null,
@@ -2791,7 +2804,7 @@
         }
       };
       actions.appendChild(openBtn);
-      actions.appendChild(doneBtn);
+      if (ob.source !== "reportable-change") actions.appendChild(doneBtn);
       row.appendChild(left);
       row.appendChild(actions);
       return row;

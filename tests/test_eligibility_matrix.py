@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from app.auth import User, issue_token
+from app.compliance.store import compliance_store
 from app.credentialing.store import credentialing_store
 from app.main import app
 from app.platform.due import due_engine
@@ -15,6 +16,64 @@ client = TestClient(app)
 def _alice() -> dict[str, str]:
     user = User("user-alice", "alice", "practice-a", "alice@example.com")
     return {"Authorization": f"Bearer {issue_token(user)}"}
+
+
+def test_unknown_license_is_not_treated_as_prelicensed() -> None:
+    from app.credentialing.matrix import is_prelicensed
+
+    assert is_prelicensed("") is None
+    assert is_prelicensed("Coach") is False
+    assert is_prelicensed("LSW") is True
+    assert is_prelicensed("LCSW") is False
+    subject = credentialing_store.save_subject(
+        "practice-a",
+        {"name": "Testperson Coach", "kind": "clinician", "active": True, "license_type": "Coach"},
+        actor="qa",
+    )
+    payer = credentialing_store.save_payer(
+        "practice-a",
+        {"name": "Sample Payer A", "type": "medicare", "billing_program": "medicare"},
+        actor="qa",
+    )
+    viewed = client.get("/billing/eligibility?on=2026-12-01", headers=_alice()).json()
+    cell = next(item for item in viewed["cells"] if item["subject_id"] == subject["id"] and item["payer_id"] == payer["id"])
+    assert cell["status"] == "not_recorded"
+    assert "Not billable" not in cell["reason"]
+
+
+def test_billing_program_saves_without_touching_an_unset_payer() -> None:
+    created = client.post(
+        "/credentialing/payers",
+        headers=_alice(),
+        json={"name": "Sample Payer A", "type": "commercial"},
+    )
+    assert created.status_code == 200, created.text
+    payer_id = created.json()["id"]
+    assert created.json()["billing_program"] == ""
+    untouched = client.post(
+        "/credentialing/payers",
+        headers=_alice(),
+        json={"name": "Sample Payer B", "type": "commercial"},
+    )
+    saved = client.put(
+        "/credentialing/payers/" + payer_id,
+        headers=_alice(),
+        json={"name": "Sample Payer A", "type": "commercial", "billing_program": "medicare"},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["billing_program"] == "medicare"
+    grid = client.get("/credentialing/grid", headers=_alice()).json()
+    again = next(item for item in grid["payers"] if item["id"] == payer_id)
+    other = next(item for item in grid["payers"] if item["id"] == untouched.json()["id"])
+    assert again["billing_program"] == "medicare"
+    assert other["billing_program"] == ""
+    logged = [
+        item
+        for item in compliance_store.audit_entries("practice-a")
+        if item["action"] == "update" and item["object_type"] == "payer_billing_program"
+    ]
+    assert logged[-1]["object_id"] == payer_id
+    assert logged[-1]["diff"]["billing_program"]["new"] == "medicare"
 
 
 def test_prelicensed_is_not_billable_to_medicare_and_fields_stay_blank() -> None:
@@ -109,8 +168,24 @@ def test_reportable_change_stays_open_until_proof_and_can_be_removed() -> None:
     assert ownership.json()["days"] == 90
     open_items = [item for item in due_engine.list_open("practice-a") if item.source == "reportable-change"]
     assert any(item.source_ref == change_id for item in open_items)
+    listed = client.get("/billing/reportable-changes", headers=_alice())
+    assert listed.status_code == 200
+    open_change = next(item for item in listed.json()["changes"] if item["id"] == change_id)
+    assert open_change["due_on"] == "2026-11-30"
+    assert open_change["clinician"] == "Testperson Matrix"
     blocked = client.post(f"/due/{open_items[0].obligation_id}/complete", headers=_alice())
     assert blocked.status_code == 409
+    assert "Billing page" in blocked.text
+    assert any(item.source_ref == change_id for item in due_engine.list_open("practice-a"))
+    page = open("app/static/index.html", encoding="utf-8").read()
+    assert 'ob.source !== "reportable-change"' in page
+    script = open("app/static/billing.js", encoding="utf-8").read()
+    assert "No enrollment on file" in script
+    assert "Enrollment expired" in script
+    assert "Not billable" in script
+    assert "Log this change" in script
+    payer_form = open("app/static/credentialing.js", encoding="utf-8").read()
+    assert "Billing program" in payer_form
     proved = client.post(
         f"/billing/reportable-changes/{change_id}/proof",
         headers=_alice(),
