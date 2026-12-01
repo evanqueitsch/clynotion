@@ -836,8 +836,20 @@
     root.appendChild(integrityNote);
     const drive = document.createElement("p");
     drive.className = "meta";
-    drive.textContent = "Off-box audit copy: " + data.drive_status + ". " + data.drive_detail;
+    drive.textContent = "Daily audit copy: " + data.drive_status + ". " + data.drive_detail;
     root.appendChild(drive);
+    const folder = document.createElement("label");
+    folder.textContent = "Shared Drive folder id";
+    const folderInput = document.createElement("input");
+    folderInput.value = data.drive_folder_id || "";
+    folderInput.autocomplete = "off";
+    folderInput.spellcheck = false;
+    folder.appendChild(folderInput);
+    root.appendChild(folder);
+    const folderHelp = document.createElement("p");
+    folderHelp.className = "meta";
+    folderHelp.textContent = "Paste the id of the Shared Drive folder for the daily audit copy. Leave it blank to turn the copy off. Do not use a personnel folder.";
+    root.appendChild(folderHelp);
     const sam = document.createElement("p");
     sam.className = "meta";
     sam.textContent = "SAM: " + data.sam_status;
@@ -849,6 +861,7 @@
           json: {
             monthly_screening_enabled: monthlyBox.checked,
             integrity_check_enabled: integrityBox.checked,
+            drive_folder_id: folderInput.value.trim(),
           },
         });
         ui().setStatus($("settings-status"), "Compliance settings saved. Nothing ran.", "ok");

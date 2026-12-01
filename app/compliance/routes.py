@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from typing import Any, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -114,19 +115,38 @@ def _call(fn):
 def _settings_public(practice_id: str) -> dict[str, Any]:
     settings = compliance_store.settings(practice_id)
     folder = str(settings.get("drive_folder_id") or "").strip()
+    monthly_on = bool(settings.get("monthly_screening_enabled"))
+    integrity_on = bool(settings.get("integrity_check_enabled"))
+    if monthly_on:
+        monthly_detail = (
+            "On. Screening runs on the first business day of the month at 7:00 AM Eastern. No email is sent."
+        )
+    else:
+        monthly_detail = (
+            "Off. Screening runs on the first business day of the month at 7:00 AM Eastern, "
+            "and only after this is turned on. No email is sent."
+        )
+    if integrity_on:
+        integrity_detail = (
+            "On. The daily check runs after 7:00 AM Eastern. Verify log still runs when you press the button."
+        )
+    else:
+        integrity_detail = (
+            "Off. The daily check runs only after this is turned on. Verify log still runs when you press the button."
+        )
+    if folder:
+        drive_detail = "A daily copy is sent to the saved Shared Drive folder. Clear the folder id to turn the copy off."
+    else:
+        drive_detail = "No folder is set, so the daily copy does not run. Paste a Shared Drive folder id to turn it on."
     return {
-        "monthly_screening_enabled": bool(settings.get("monthly_screening_enabled")),
-        "integrity_check_enabled": bool(settings.get("integrity_check_enabled")),
+        "monthly_screening_enabled": monthly_on,
+        "integrity_check_enabled": integrity_on,
         "drive_folder_id": folder,
         "drive_status": "Configured" if folder else "Not configured",
         "sam_status": sam_status(),
-        "monthly_detail": "Off. The run is the first business day of the month at 7:00 AM Eastern, and only after this is turned on.",
-        "integrity_detail": "Off. The daily check runs only after this is turned on. Verify log runs when you press the button.",
-        "drive_detail": (
-            "No folder is set, so the daily copy does not run."
-            if not folder
-            else "A daily copy is sent to the saved Shared Drive folder."
-        ),
+        "monthly_detail": monthly_detail,
+        "integrity_detail": integrity_detail,
+        "drive_detail": drive_detail,
     }
 
 
@@ -136,11 +156,27 @@ def get_settings(user: CurrentUser) -> dict[str, Any]:
     return _settings_public(user.practice_id)
 
 
+def _folder_id(value: str) -> str:
+    """A Shared Drive folder id, or blank to turn the copy off. The value is not echoed."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{10,120}", text):
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a Shared Drive folder id, or leave it blank to turn the copy off.",
+        )
+    return text
+
+
 @router.put("/compliance/settings")
 def put_settings(body: SettingsBody, user: CurrentUser) -> dict[str, Any]:
     _admin(user)
     before = compliance_store.settings(user.practice_id)
-    updated = compliance_store.save_settings(user.practice_id, body.model_dump(exclude_none=True))
+    updates = body.model_dump(exclude_none=True)
+    if "drive_folder_id" in updates:
+        updates["drive_folder_id"] = _folder_id(str(updates.get("drive_folder_id") or ""))
+    updated = compliance_store.save_settings(user.practice_id, updates)
     note(
         user.practice_id,
         action="settings_change",
