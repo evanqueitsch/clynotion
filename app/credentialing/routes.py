@@ -41,6 +41,8 @@ class SubjectBody(BaseModel):
     caqh_id: Optional[str] = None
     taxonomy: Optional[str] = None
     promise_id: Optional[str] = None
+    promise_specialty: Optional[str] = None
+    group_assignment: Optional[str] = None
     clocks: dict[str, Optional[str]] = Field(default_factory=dict)
 
 
@@ -57,6 +59,7 @@ class PayerBody(BaseModel):
     electronic_payer_id: str = ""
     practice_network: str = "unknown"
     practice_network_note: str = ""
+    billing_program: Optional[str] = None
 
 
 class EnrollmentBody(BaseModel):

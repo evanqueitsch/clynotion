@@ -171,10 +171,51 @@
           ui.setStatus(status, error.message || "Not saved", "error");
         }
       };
+      const dateInput = $("billing-matrix-date");
+      if (dateInput && !dateInput.value) {
+        dateInput.value = new Date().toISOString().slice(0, 10);
+      }
+      await loadMatrix();
+      const load = $("billing-matrix-load");
+      if (load) load.onclick = () => loadMatrix();
       ui.setStatus(status, "");
     } catch (error) {
       ui.setStatus(status, error.message || "Could not open Billing", "error");
     }
+  }
+
+  async function loadMatrix() {
+    const ui = bridge();
+    const root = $("billing-matrix");
+    const note = $("billing-matrix-note");
+    if (!root) return;
+    const on = ($("billing-matrix-date") && $("billing-matrix-date").value) || "";
+    const data = await ui.api("/billing/eligibility" + (on ? "?on=" + encodeURIComponent(on) : ""));
+    if (note) note.textContent = data.note || "";
+    root.innerHTML = "";
+    const table = document.createElement("table");
+    const head = document.createElement("tr");
+    ["Clinician", "License", "PROMISe specialty", "Group", "Location", "Payer", "Program", "Status", "Effective", "Due"].forEach((label) => {
+      const cell = document.createElement("th");
+      cell.textContent = label;
+      head.appendChild(cell);
+    });
+    table.appendChild(head);
+    (data.cells || []).forEach((item) => {
+      const row = document.createElement("tr");
+      [item.clinician, item.license_type, item.promise_specialty, item.group_assignment, item.service_location, item.payer, item.billing_program, item.status, item.effective_on, item.due_on].forEach((value) => {
+        const cell = document.createElement("td");
+        cell.textContent = value || "";
+        row.appendChild(cell);
+      });
+      if (item.reason) row.title = item.reason;
+      table.appendChild(row);
+    });
+    if (!(data.cells || []).length) {
+      root.textContent = "No clinicians or payers to show.";
+      return;
+    }
+    root.appendChild(table);
   }
 
   window.openBilling = openBilling;
