@@ -1,3 +1,3 @@
 """Clynotion — practice product (supervision notes + local voice match; MOCK ASR/LLM by default)."""
 
-__version__ = "0.30.16"
+__version__ = "0.30.17"

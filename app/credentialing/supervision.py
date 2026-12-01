@@ -373,8 +373,18 @@ def supervision_view(row: dict[str, Any]) -> dict[str, Any]:
         if isinstance(item, dict) and item.get("kind") == "clinician" and not item.get("archived") and item.get("active", True) is not False
     ]
     clinicians.sort(key=lambda item: str(item.get("name") or "").casefold())
-    relationships = [public_relationship(row, item) for item in (row.get("supervisor_relationships") or []) if isinstance(item, dict)]
-    approvals = [public_approval(item) for item in (row.get("payer_approvals") or []) if isinstance(item, dict)]
+    visible_ids = {str(item.get("id") or "") for item in clinicians}
+    relationships = [
+        public_relationship(row, item)
+        for item in (row.get("supervisor_relationships") or [])
+        if isinstance(item, dict) and str(item.get("subject_id") or "") in visible_ids
+    ]
+    visible_relationships = {item["id"] for item in relationships}
+    approvals = [
+        public_approval(item)
+        for item in (row.get("payer_approvals") or [])
+        if isinstance(item, dict) and str(item.get("relationship_id") or "") in visible_relationships
+    ]
     current_ids = {item["subject_id"] for item in relationships if item.get("current")}
     gaps = []
     for subject in clinicians:
