@@ -15,6 +15,7 @@ from app.dates import calendar_date
 
 _INDEPENDENT = {"lcsw", "lpc", "lmft", "psychologist", "psyd", "md", "do"}
 _RESTRICTED = {"medicare", "ma", "performcare"}
+_NOT_ELIGIBLE = "The credentialing record marks this as not eligible to bill this insurance."
 _EXPLICIT = {"medicare": "Medicare", "ma": "MA", "performcare": "PerformCare", "other": "Other"}
 _FROM_TYPE = {
     "medicare": ("medicare", "Medicare"),
@@ -127,6 +128,8 @@ def matrix_for(practice_id: str, on: date) -> dict[str, Any]:
                     "Not billable. Pre-licensed clinicians cannot bill Medicare or MA/PerformCare "
                     "unless an approved supervised arrangement is on file. None is on file."
                 )
+            elif view == "not_billable":
+                reason = _NOT_ELIGIBLE
             elif pre is None:
                 reason = "License type is not on file."
             elif pre is True and not chosen["known"]:
