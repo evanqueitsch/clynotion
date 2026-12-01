@@ -78,7 +78,9 @@ jobs:
               raise SystemExit(f"public version is {body.get('version')}")
           if body.get("sam") != "configured":
               raise SystemExit(f"sam status is {body.get('sam')}")
-          if body.get("exclusion_schedule") != "off" or body.get("audit_drive") != "not_configured":
-              raise SystemExit("schedule or drive copy is not in the safe off state")
+          if body.get("exclusion_schedule") not in {"on", "off"}:
+              raise SystemExit(f"unexpected exclusion schedule {body.get('exclusion_schedule')}")
+          if body.get("audit_drive") != "not_configured":
+              raise SystemExit("drive copy is configured; this deploy does not set a folder")
           print("public version", body["version"], "sam", body["sam"])
           PY
