@@ -245,10 +245,11 @@ def test_confirmed_exclusion_banner_and_manual_medicheck() -> None:
 
 def test_schedule_stays_off_and_settings_do_not_run_a_job() -> None:
     health = client.get("/health").json()
-    assert health["version"] == "0.30.12"
+    assert health["version"] == "0.30.13"
     assert health["exclusion_schedule"] == "off"
     assert health["audit_drive"] == "not_configured"
     assert health["sam"] == "not_configured"
+    assert health["integrity"] == "off"
     settings = client.get("/compliance/settings", headers=_alice()).json()
     assert settings["monthly_screening_enabled"] is False
     assert settings["drive_status"] == "Not configured"

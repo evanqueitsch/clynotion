@@ -363,11 +363,11 @@ def health() -> dict[str, Any]:
     """Uptime check. No vendor names, data paths, or PHI-path details."""
     from app.compliance.store import compliance_store
 
-    flags = {"monthly": False, "drive": False}
+    flags = {"monthly": False, "drive": False, "integrity": False}
     try:
         flags = compliance_store.any_enabled()
     except Exception:
-        flags = {"monthly": False, "drive": False}
+        flags = {"monthly": False, "drive": False, "integrity": False}
     return {
         "status": "ok",
         "version": APP_VERSION,
@@ -375,6 +375,7 @@ def health() -> dict[str, Any]:
         "mode": provider_modes()["mode"],
         "exclusion_schedule": "on" if flags.get("monthly") else "off",
         "audit_drive": "configured" if flags.get("drive") else "not_configured",
+        "integrity": "on" if flags.get("integrity") else "off",
         "sam": _sam_health(),
     }
 

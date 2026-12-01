@@ -15,7 +15,31 @@ from app.dates import calendar_date
 
 _INDEPENDENT = {"lcsw", "lpc", "lmft", "psychologist", "psyd", "md", "do"}
 _RESTRICTED = {"medicare", "ma", "performcare"}
+_EXPLICIT = {"medicare": "Medicare", "ma": "MA", "performcare": "PerformCare", "other": "Other"}
+_FROM_TYPE = {
+    "medicare": ("medicare", "Medicare"),
+    "medicaid_mco": ("ma", "Medicaid MCO"),
+    "chip": ("", "CHIP"),
+    "commercial": ("", "Commercial"),
+    "tricare": ("", "Tricare"),
+    "eap": ("", "EAP"),
+}
 WINDOWS = {"address": 30, "adverse_action": 30, "ownership": 90}
+
+
+def program_for(payer: dict[str, Any]) -> dict[str, Any]:
+    """Plain program for the matrix. A saved Billing program wins. A blank one uses type.
+
+    This does not write billing_program. Unknown or blank type stays unset.
+    """
+    stored = str(payer.get("billing_program") or "").strip().lower()
+    if stored in _EXPLICIT:
+        return {"rule": stored, "label": _EXPLICIT[stored], "known": True}
+    kind = str(payer.get("type") or "").strip().lower()
+    if kind in _FROM_TYPE:
+        rule, label = _FROM_TYPE[kind]
+        return {"rule": rule, "label": label, "known": True}
+    return {"rule": "", "label": "", "known": False}
 
 
 def is_prelicensed(license_type: str) -> Optional[bool]:
@@ -93,7 +117,8 @@ def matrix_for(practice_id: str, on: date) -> dict[str, Any]:
             enrollment = (row.get("enrollments") or {}).get(key) or {}
             if not isinstance(enrollment, dict):
                 enrollment = {}
-            program = str(payer.get("billing_program") or "")
+            chosen = program_for(payer)
+            program = chosen["rule"]
             view = _view_for(enrollment, on)
             reason = ""
             if pre is True and program in _RESTRICTED and not _arrangement_on_file(row, str(subject.get("id") or ""), program, on):
@@ -104,7 +129,7 @@ def matrix_for(practice_id: str, on: date) -> dict[str, Any]:
                 )
             elif pre is None:
                 reason = "License type is not on file."
-            elif program == "" and pre is True:
+            elif pre is True and not chosen["known"]:
                 reason = "Payer program is not set, so the Medicare and MA rules were not applied."
             cells.append(
                 {
@@ -112,7 +137,8 @@ def matrix_for(practice_id: str, on: date) -> dict[str, Any]:
                     "clinician": subject.get("name") or "",
                     "payer_id": payer.get("id") or "",
                     "payer": payer.get("name") or "",
-                    "billing_program": program,
+                    "billing_program": str(payer.get("billing_program") or ""),
+                    "program": chosen["label"],
                     "status": view,
                     "reason": reason,
                     "license_type": subject.get("license_type") or "",

@@ -132,7 +132,79 @@ def test_prelicensed_is_not_billable_to_medicare_and_fields_stay_blank() -> None
     assert clear["effective_on"] == "2026-01-01"
     unknown = next(item for item in body["cells"] if item["subject_id"] == subject["id"] and item["payer_id"] == other["id"])
     assert unknown["status"] == "not_recorded"
-    assert "not applied" in unknown["reason"]
+    assert unknown["program"] == "Commercial"
+    assert unknown["billing_program"] == ""
+    assert "not applied" not in unknown["reason"]
+    assert "Not billable" not in unknown["reason"]
+
+
+def test_blank_billing_program_uses_payer_type_and_does_not_write_it() -> None:
+    pre = credentialing_store.save_subject(
+        "practice-a",
+        {"name": "Testperson Matrix", "kind": "clinician", "active": True, "license_type": "LSW"},
+        actor="qa",
+    )
+    licensed = credentialing_store.save_subject(
+        "practice-a",
+        {"name": "Testperson Licensed", "kind": "clinician", "active": True, "license_type": "LCSW"},
+        actor="qa",
+    )
+    medicare = credentialing_store.save_payer("practice-a", {"name": "Sample Payer A", "type": "medicare"}, actor="qa")
+    ma = credentialing_store.save_payer("practice-a", {"name": "Sample Payer B", "type": "medicaid_mco"}, actor="qa")
+    commercial = credentialing_store.save_payer("practice-a", {"name": "Sample Payer C", "type": "commercial"}, actor="qa")
+    chip = credentialing_store.save_payer("practice-a", {"name": "Sample Payer D", "type": "chip"}, actor="qa")
+    chosen = credentialing_store.save_payer(
+        "practice-a",
+        {"name": "Sample Payer E", "type": "medicare", "billing_program": "other"},
+        actor="qa",
+    )
+    blank = {"id": "payer-blank", "name": "Sample Payer F", "type": "", "billing_program": ""}
+    _, row = credentialing_store._load_practice("practice-a")
+    row["payers"]["payer-blank"] = blank
+    viewed = client.get("/billing/eligibility?on=2026-12-01", headers=_alice()).json()
+
+    def cell(subject: dict, payer: dict) -> dict:
+        return next(item for item in viewed["cells"] if item["subject_id"] == subject["id"] and item["payer_id"] == payer["id"])
+
+    blocked = cell(pre, medicare)
+    assert blocked["status"] == "not_billable"
+    assert "None is on file" in blocked["reason"]
+    assert blocked["program"] == "Medicare"
+    assert blocked["billing_program"] == ""
+    ma_cell = cell(pre, ma)
+    assert ma_cell["status"] == "not_billable"
+    assert "None is on file" in ma_cell["reason"]
+    assert ma_cell["program"] == "Medicaid MCO"
+    assert ma_cell["billing_program"] == ""
+    for payer, label in ((commercial, "Commercial"), (chip, "CHIP")):
+        open_cell = cell(pre, payer)
+        assert open_cell["status"] == "not_recorded"
+        assert open_cell["program"] == label
+        assert open_cell["billing_program"] == ""
+        assert "not applied" not in open_cell["reason"]
+        assert "Not billable" not in open_cell["reason"]
+    clear = cell(licensed, medicare)
+    assert clear["status"] == "not_recorded"
+    assert "Not billable" not in clear["reason"]
+    assert clear["program"] == "Medicare"
+    other = cell(pre, chosen)
+    assert other["status"] == "not_recorded"
+    assert other["program"] == "Other"
+    assert other["billing_program"] == "other"
+    assert "Not billable" not in other["reason"]
+    unset = cell(pre, blank)
+    assert unset["status"] == "not_recorded"
+    assert unset["program"] == ""
+    assert "not applied" in unset["reason"]
+    again = client.get("/credentialing/grid", headers=_alice()).json()
+    stored = {item["id"]: item["billing_program"] for item in again["payers"]}
+    assert stored[medicare["id"]] == ""
+    assert stored[ma["id"]] == ""
+    assert stored[commercial["id"]] == ""
+    assert stored[chip["id"]] == ""
+    script = open("app/static/billing.js", encoding="utf-8").read()
+    assert "item.program" in script
+    assert "Medicaid MCO" not in script
 
 
 def test_reportable_change_stays_open_until_proof_and_can_be_removed() -> None:

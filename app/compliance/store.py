@@ -149,13 +149,15 @@ class ComplianceStore:
             payload = self._read()
             monthly = False
             drive = False
+            integrity = False
             for row in (payload.get("practices") or {}).values():
                 if not isinstance(row, dict):
                     continue
                 settings = row.get("settings") if isinstance(row.get("settings"), dict) else {}
                 monthly = monthly or bool(settings.get("monthly_screening_enabled"))
                 drive = drive or bool(str(settings.get("drive_folder_id") or "").strip())
-            return {"monthly": monthly, "drive": drive}
+                integrity = integrity or bool(settings.get("integrity_check_enabled"))
+            return {"monthly": monthly, "drive": drive, "integrity": integrity}
 
     def save_settings(self, practice_id: str, updates: dict[str, Any]) -> dict[str, Any]:
         with _lock:

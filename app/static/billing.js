@@ -203,10 +203,6 @@
       expired: "Enrollment expired",
       not_recorded: "No enrollment on file",
       not_billable: "Not billable",
-      medicare: "Medicare",
-      ma: "MA",
-      performcare: "PerformCare",
-      other: "Other",
     };
     const table = document.createElement("table");
     const head = document.createElement("tr");
@@ -219,7 +215,7 @@
     (data.cells || []).forEach((item) => {
       const row = document.createElement("tr");
       const status = words[item.status] || item.status || "";
-      const program = words[item.billing_program] || "";
+      const program = item.program || "";
       [item.clinician, item.license_type, item.promise_specialty, item.group_assignment, item.service_location, item.payer, program, status, item.reason || "", item.effective_on, item.due_on].forEach((value) => {
         const cell = document.createElement("td");
         cell.textContent = value || "";
