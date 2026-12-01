@@ -26,6 +26,24 @@
     return window.clynotion;
   }
 
+  function namedSelect(label, options, blankText) {
+    const wrap = document.createElement("label");
+    wrap.textContent = label;
+    const select = document.createElement("select");
+    const blank = document.createElement("option");
+    blank.value = "";
+    blank.textContent = blankText;
+    select.appendChild(blank);
+    (options || []).forEach(function (item) {
+      const option = document.createElement("option");
+      option.value = item.value;
+      option.textContent = item.text;
+      select.appendChild(option);
+    });
+    wrap.appendChild(select);
+    return { wrap: wrap, input: select };
+  }
+
   function field(label, value) {
     const wrap = document.createElement("label");
     wrap.textContent = label;
@@ -184,13 +202,29 @@
           head.appendChild(cell);
         });
         table.appendChild(head);
-        const extra = document.createElement("tbody");
-        extra.hidden = true;
-        function addRow(item, target) {
+        const compared = {
+          "Full name": true,
+          "Date of birth": true,
+          "NPI": true,
+          "City": true,
+          "State": true,
+          "Specialty / discipline": true
+        };
+        function blankSide(value) {
+          return !value || value === "Not available";
+        }
+        (list.rows || []).forEach(function (item) {
+          const listBlank = blankSide(item.list_value);
+          const staffBlank = blankSide(item.staff_value);
+          const useful = item.mark === "Match" || item.mark === "Different" || !listBlank || item.staff_href || (compared[item.label] && !staffBlank);
+          if (!useful) return;
           const tr = document.createElement("tr");
           const mark = item.mark || "Not available";
           tr.className = mark === "Match" ? "cmp-match" : (mark === "Different" ? "cmp-different" : "cmp-missing");
-          [item.label, item.list_value, item.staff_value, mark].forEach(function (value, index) {
+          const listText = list.sam_loaded && listBlank
+            ? "SAM.gov's listing doesn't include this field."
+            : (item.list_value || "");
+          [item.label, listText, item.staff_value, mark].forEach(function (value, index) {
             const cell = document.createElement("td");
             if (index === 2 && item.staff_href) {
               const link = document.createElement("a");
@@ -202,24 +236,9 @@
             }
             tr.appendChild(cell);
           });
-          target.appendChild(tr);
-        }
-        (list.rows || []).forEach(function (item) {
-          const blank = item.both_blank && item.list_value === "Not available" && item.staff_value === "Not available";
-          addRow(item, blank ? extra : table);
+          table.appendChild(tr);
         });
         block.appendChild(table);
-        if (extra.childElementCount) {
-          const more = document.createElement("details");
-          const summary = document.createElement("summary");
-          summary.textContent = "Show all fields";
-          more.appendChild(summary);
-          const rest = document.createElement("table");
-          rest.className = "cmp";
-          rest.appendChild(extra);
-          more.appendChild(rest);
-          block.appendChild(more);
-        }
         (list.links || []).forEach(function (link) {
           const anchor = document.createElement("a");
           anchor.href = link.url;
@@ -237,53 +256,125 @@
         }
         card.appendChild(block);
       });
-      const reason = document.createElement("input");
-      reason.placeholder = "Short reason, for example NPI differs";
-      card.appendChild(reason);
       if ((person.lists || []).length > 1) {
         const applies = document.createElement("p");
         applies.className = "meta";
         applies.textContent = "This decision applies to both list hits for this person.";
         card.appendChild(applies);
       }
+      const reasonWrap = document.createElement("label");
+      reasonWrap.appendChild(document.createTextNode("Why isn't this the same person? "));
+      const star = document.createElement("span");
+      star.style.color = "var(--danger, #9b2c2c)";
+      star.textContent = "*";
+      star.setAttribute("aria-hidden", "true");
+      reasonWrap.appendChild(star);
+      const reason = document.createElement("input");
+      reason.setAttribute("aria-required", "true");
+      reasonWrap.appendChild(reason);
+      card.appendChild(reasonWrap);
+      const reasonHelp = document.createElement("p");
+      reasonHelp.className = "meta";
+      reasonHelp.textContent = "Required. This note is saved with the decision, for example the license or the state does not match.";
+      card.appendChild(reasonHelp);
+      const reasonError = document.createElement("p");
+      reasonError.className = "warn danger";
+      reasonError.hidden = true;
+      card.appendChild(reasonError);
       const actions = person.consequences || {};
       const clearClass = person.likelihood === "Likely different person" ? "primary" : "ghost";
-      card.appendChild(button("Not the same person — clear this match", clearClass, function () {
-        decide(person.review_id, "not_the_same_person", reason.value);
-      }));
-      const clearText = document.createElement("p");
-      clearText.className = "meta";
-      clearText.textContent = actions.not_the_same_person || "";
-      card.appendChild(clearText);
-      card.appendChild(button("Same person — confirmed exclusion", "danger", function () {
-        const ok = window.confirm("This confirms the exclusion for every flagged list. This person cannot bill Medicaid or Medicare, and Activate stays blocked.");
-        if (!ok) return;
-        decide(person.review_id, "confirmed_exclusion", reason.value);
-      }));
-      const confirmText = document.createElement("p");
-      confirmText.className = "meta";
-      confirmText.textContent = actions.confirmed_exclusion || "";
-      card.appendChild(confirmText);
-      card.appendChild(button("Need more info", "ghost", function () {
-        decide(person.review_id, "need_more_info", reason.value);
-      }));
-      const holdText = document.createElement("p");
-      holdText.className = "meta";
-      holdText.textContent = actions.need_more_info || "";
-      card.appendChild(holdText);
+      const decisionButtons = [];
+      function addDecision(text, className, decision, description, confirmText) {
+        const pressed = button(text, className, function () {
+          decide(person.review_id, decision, reason.value, {
+            reason: reason,
+            reasonError: reasonError,
+            button: pressed,
+            buttonError: under,
+            buttons: decisionButtons,
+            card: card,
+          });
+        });
+        const under = document.createElement("p");
+        under.className = "warn danger";
+        under.hidden = true;
+        decisionButtons.push(pressed);
+        card.appendChild(pressed);
+        card.appendChild(under);
+        if (description) {
+          const copy = document.createElement("p");
+          copy.className = "meta";
+          copy.textContent = description;
+          card.appendChild(copy);
+        }
+        pressed._confirm = confirmText || "";
+      }
+      addDecision(
+        "Not the same person — clear this match",
+        clearClass,
+        "not_the_same_person",
+        actions.not_the_same_person || ""
+      );
+      addDecision(
+        "Same person — confirmed exclusion",
+        "danger",
+        "confirmed_exclusion",
+        actions.confirmed_exclusion || "",
+        "This confirms the exclusion for every flagged list. This person cannot bill Medicaid or Medicare, and Activate stays blocked."
+      );
+      addDecision("Need more info", "ghost", "need_more_info", actions.need_more_info || "");
       root.appendChild(card);
     });
   }
 
-  async function decide(id, decision, note) {
+  function showBeside(node, message) {
+    node.hidden = false;
+    node.textContent = message;
+    node.scrollIntoView({ block: "nearest" });
+  }
+
+  async function decide(id, decision, note, spot) {
+    const text = (note || "").trim();
+    spot.reasonError.hidden = true;
+    spot.reasonError.textContent = "";
+    spot.buttons.forEach(function (node) {
+      const next = node.nextElementSibling;
+      if (next && next.classList && next.classList.contains("warn")) {
+        next.hidden = true;
+        next.textContent = "";
+      }
+    });
+    if (!text) {
+      showBeside(spot.reasonError, "Please type a short reason first.");
+      showBeside(spot.buttonError, "Please type a short reason first.");
+      spot.reason.focus();
+      return;
+    }
+    if (spot.button._confirm && !window.confirm(spot.button._confirm)) return;
+    const label = spot.button.textContent;
+    spot.buttons.forEach(function (node) { node.disabled = true; });
+    spot.button.textContent = "Saving…";
     try {
       await ui().api("/compliance/reviews/decide", {
         method: "POST",
-        json: { review_id: id, decision: decision, note: note || "" },
+        json: { review_id: id, decision: decision, note: text },
       });
-      await openScreening();
+      const saved = {
+        not_the_same_person: "Cleared. Saved as not the same person, with your reason.",
+        confirmed_exclusion: "Saved as a confirmed exclusion, with your reason.",
+        need_more_info: "Saved. This review stays open while you get more information.",
+      };
+      const done = document.createElement("p");
+      done.className = "meta";
+      done.textContent = saved[decision] || "Saved.";
+      spot.card.appendChild(done);
+      done.scrollIntoView({ block: "nearest" });
+      window.setTimeout(function () { openScreening(); }, 1200);
     } catch (error) {
-      ui().setStatus($("screening-status"), error.message, "error");
+      spot.buttons.forEach(function (node) { node.disabled = false; });
+      spot.button.textContent = label;
+      showBeside(spot.reasonError, error.message);
+      showBeside(spot.buttonError, error.message);
     }
   }
 
@@ -311,71 +402,105 @@
     }
     renderReviews(root, reviews);
 
+    const historyHead = document.createElement("h3");
+    historyHead.textContent = "Screening history";
+    root.appendChild(historyHead);
+    const historyNote = document.createElement("p");
+    historyNote.className = "meta";
+    historyNote.textContent = "Earlier checks, a screening for one person, and a saved PA Medicheck result.";
+    root.appendChild(historyNote);
+
+    const people = (roster.people || []).map(function (item) {
+      return { value: item.person_id, text: item.name };
+    });
     const filters = document.createElement("div");
     filters.className = "cg-filters";
-    const person = field("Person id", "");
-    const month = field("Month (YYYY-MM)", "");
-    const list = field("List", "");
+    const person = namedSelect("Staff member", people, "Anyone");
+    const monthWrap = document.createElement("label");
+    monthWrap.textContent = "Month";
+    const month = document.createElement("input");
+    month.type = "month";
+    monthWrap.appendChild(month);
+    const list = namedSelect("Which list", [
+      { value: "leie", text: "OIG LEIE" },
+      { value: "sam", text: "SAM.gov" },
+      { value: "medicheck", text: "PA Medicheck" }
+    ], "Any list");
     filters.appendChild(person.wrap);
-    filters.appendChild(month.wrap);
+    filters.appendChild(monthWrap);
     filters.appendChild(list.wrap);
     filters.appendChild(button("Filter", "ghost", async function () {
       const params = new URLSearchParams();
-      if (person.input.value) params.set("person_id", person.input.value.trim());
-      if (month.input.value) params.set("month", month.input.value.trim());
-      if (list.input.value) params.set("list_name", list.input.value.trim());
+      if (person.input.value) params.set("person_id", person.input.value);
+      if (month.value) params.set("month", month.value);
+      if (list.input.value) params.set("list_name", list.input.value);
       const filtered = await ui().api("/compliance/screening?" + params.toString());
       drawRows(rows, filtered.results || [], filtered.resolutions || []);
     }));
-    const query = new URLSearchParams();
-    filters.appendChild(button("CSV", "ghost", function () {
+    filters.appendChild(button("Download spreadsheet", "ghost", function () {
       download("/compliance/screening/export.csv");
     }));
-    filters.appendChild(button("PDF", "ghost", function () {
+    filters.appendChild(button("Download PDF", "ghost", function () {
       download("/compliance/screening/export.pdf");
     }));
     root.appendChild(filters);
 
     const runBox = document.createElement("div");
-    const picker = document.createElement("select");
-    const blank = document.createElement("option");
-    blank.value = "";
-    blank.textContent = "Choose one person";
-    picker.appendChild(blank);
-    (roster.people || []).forEach(function (item) {
-      const option = document.createElement("option");
-      option.value = item.person_id;
-      option.textContent = item.name + " (" + item.kind + ")";
-      picker.appendChild(option);
-    });
-    runBox.appendChild(picker);
+    const runLabel = document.createElement("p");
+    runLabel.textContent = "Screen one person";
+    runBox.appendChild(runLabel);
+    const picker = namedSelect("Staff member", people, "Choose one person");
+    runBox.appendChild(picker.wrap);
     runBox.appendChild(button("Screen this person", "primary", async function () {
-      if (!picker.value) {
+      if (!picker.input.value) {
         ui().setStatus($("screening-status"), "Choose one person. This does not screen the roster.", "error");
         return;
       }
       ui().setStatus($("screening-status"), "Running…");
       try {
-        await ui().api("/compliance/screening/run", { method: "POST", json: { person_id: picker.value } });
+        await ui().api("/compliance/screening/run", { method: "POST", json: { person_id: picker.input.value } });
         await openScreening();
         ui().setStatus($("screening-status"), "Screening saved.", "ok");
       } catch (error) {
         ui().setStatus($("screening-status"), error.message, "error");
       }
     }));
-    const confirm = document.createElement("input");
-    confirm.placeholder = "Type SCREEN ROSTER";
-    runBox.appendChild(confirm);
-    runBox.appendChild(button("Run screening now", "ghost", async function () {
-      ui().setStatus($("screening-status"), "Running roster…");
-      try {
-        await ui().api("/compliance/screening/run", { method: "POST", json: { confirm: confirm.value } });
-        await openScreening();
-      } catch (error) {
-        ui().setStatus($("screening-status"), error.message, "error");
-      }
-    }));
     root.appendChild(runBox);
+
+    const manual = document.createElement("form");
+    manual.className = "cg-form";
+    const manualPerson = namedSelect("Staff member", people, "Choose one person");
+    const manualDate = field("Date checked", "");
+    manualDate.input.type = "date";
+    const file = document.createElement("input");
+    file.type = "file";
+    file.accept = ".pdf,.png,.jpg,.jpeg,.webp";
+    const manualTitle = document.createElement("p");
+    manualTitle.textContent = "Save a PA Medicheck check";
+    manual.appendChild(manualTitle);
+    manual.appendChild(manualPerson.wrap);
+    manual.appendChild(manualDate.wrap);
+    manual.appendChild(file);
+    manual.appendChild(button("Save PA Medicheck check", "ghost", async function () {
+      const body = new FormData();
+      body.set("person_id", manualPerson.input.value);
+      body.set("checked_on", manualDate.input.value);
+      if (file.files && file.files[0]) body.set("upload", file.files[0]);
+      const headers = {};
+      if (ui().state && ui().state.token) headers.Authorization = "Bearer " + ui().state.token;
+      const response = await fetch("/compliance/medicheck/manual", { method: "POST", body: body, headers: headers, credentials: "include" });
+      if (!response.ok) {
+        ui().setStatus($("screening-status"), "Could not save the manual check.", "error");
+        return;
+      }
+      await openScreening();
+    }));
+    root.appendChild(manual);
+
+    const rows = document.createElement("div");
+    rows.className = "due-list";
+    root.appendChild(rows);
+    drawRows(rows, (history.results || []).filter(function (item) { return item.kind !== "test"; }), history.resolutions || []);
 
     const qa = document.createElement("details");
     qa.className = "qa-tools";
@@ -388,6 +513,23 @@
     qaLabel.className = "meta";
     qaLabel.textContent = "Fake records used only to test this feature; not real staff.";
     qa.appendChild(qaLabel);
+    const rosterRun = document.createElement("div");
+    const rosterHelp = document.createElement("p");
+    rosterHelp.className = "meta";
+    rosterHelp.textContent = "This checks every staff member at once. Type SCREEN ROSTER, then press Run screening now.";
+    const confirm = document.createElement("input");
+    rosterRun.appendChild(rosterHelp);
+    rosterRun.appendChild(confirm);
+    rosterRun.appendChild(button("Run screening now", "ghost", async function () {
+      ui().setStatus($("screening-status"), "Running roster…");
+      try {
+        await ui().api("/compliance/screening/run", { method: "POST", json: { confirm: confirm.value } });
+        await openScreening();
+      } catch (error) {
+        ui().setStatus($("screening-status"), error.message, "error");
+      }
+    }));
+    qa.appendChild(rosterRun);
     const fixture = document.createElement("div");
     const fixtureNote = document.createElement("p");
     fixtureNote.className = "meta";
@@ -475,37 +617,6 @@
     }
     root.appendChild(qa);
 
-    const manual = document.createElement("form");
-    manual.className = "cg-form";
-    const manualPerson = field("Person id for Medicheck", "");
-    const manualDate = field("Date checked", "");
-    manualDate.input.type = "date";
-    const file = document.createElement("input");
-    file.type = "file";
-    file.accept = ".pdf,.png,.jpg,.jpeg,.webp";
-    manual.appendChild(manualPerson.wrap);
-    manual.appendChild(manualDate.wrap);
-    manual.appendChild(file);
-    manual.appendChild(button("Save manual Medicheck check", "ghost", async function () {
-      const body = new FormData();
-      body.set("person_id", manualPerson.input.value.trim());
-      body.set("checked_on", manualDate.input.value);
-      if (file.files && file.files[0]) body.set("upload", file.files[0]);
-      const headers = {};
-      if (ui().state && ui().state.token) headers.Authorization = "Bearer " + ui().state.token;
-      const response = await fetch("/compliance/medicheck/manual", { method: "POST", body: body, headers: headers, credentials: "include" });
-      if (!response.ok) {
-        ui().setStatus($("screening-status"), "Could not save the manual check.", "error");
-        return;
-      }
-      await openScreening();
-    }));
-    root.appendChild(manual);
-
-    const rows = document.createElement("div");
-    rows.className = "due-list";
-    root.appendChild(rows);
-    drawRows(rows, (history.results || []).filter(function (item) { return item.kind !== "test"; }), history.resolutions || []);
     const wanted = (window.location.hash.split("review=")[1] || "").split("&")[0];
     if (wanted) {
       const card = document.getElementById("review-" + decodeURIComponent(wanted).replace(/[^A-Za-z0-9_-]/g, "-"));
@@ -531,6 +642,14 @@
       }
       if (decided[item.id] && decided[item.id].decision === "closed_test_record") {
         bits.push("Closed — test hire deleted");
+      } else if (decided[item.id]) {
+        const words = {
+          not_the_same_person: "Not the same person",
+          confirmed_exclusion: "Confirmed exclusion",
+          need_more_info: "Need more info",
+        };
+        bits.push(words[decided[item.id].decision] || decided[item.id].decision);
+        if (decided[item.id].note) bits.push(decided[item.id].note);
       }
       text.textContent = bits.join(" — ");
       row.appendChild(text);

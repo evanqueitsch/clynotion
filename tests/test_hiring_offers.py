@@ -35,7 +35,7 @@ def _offer(deadline: str = "", licensed: str = "") -> dict[str, str]:
         "caseload_range": "25-30",
         "qsehra_monthly_amount": "$250",
         "qsehra_wait_days": "60",
-        "offer_date": "11/16/2026",
+        "offer_date": "12/01/2026",
         "start_date": "01/05/2027",
         "response_deadline": deadline,
         "licensed_rate": licensed,
@@ -59,7 +59,7 @@ def test_response_period_sticks_and_new_offer_uses_it() -> None:
     assert again.json()["settings"]["offer_response_days"] == 14
     created = client.post("/hiring/offers", headers=_alice(), json=_offer())
     assert created.status_code == 200, created.text
-    assert created.json()["response_deadline"] == "2026-11-30"
+    assert created.json()["response_deadline"] == "2026-12-15"
     assert created.json()["deadline_overridden"] is False
     restored = client.put("/hiring/settings", headers=_alice(), json={"offer_response_days": 30})
     assert restored.json()["offer_response_days"] == 30

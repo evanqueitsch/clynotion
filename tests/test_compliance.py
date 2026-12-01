@@ -151,7 +151,7 @@ def test_match_review_home_task_and_activate_gate() -> None:
             "qsehra_wait_days": "60",
             "offer_date": "11/25/2026",
             "start_date": "11/01/2026",
-            "response_deadline": "11/25/2026",
+            "response_deadline": "12/31/2026",
             "direct_client_access": False,
         },
     )
@@ -245,7 +245,7 @@ def test_confirmed_exclusion_banner_and_manual_medicheck() -> None:
 
 def test_schedule_stays_off_and_settings_do_not_run_a_job() -> None:
     health = client.get("/health").json()
-    assert health["version"] == "0.30.7"
+    assert health["version"] == "0.30.8"
     assert health["exclusion_schedule"] == "off"
     assert health["audit_drive"] == "not_configured"
     assert health["sam"] == "not_configured"
@@ -601,7 +601,16 @@ def test_roster_run_writes_one_count_summary() -> None:
     assert "people (employees and paid outside supervisors)" in script
     assert "QA tools (test records only)" in script
     assert "Fake records used only to test this feature; not real staff." in script
-    assert "Show all fields" in script
+    assert "Show all fields" not in script
+    assert "Why isn't this the same person?" in script
+    assert "Please type a short reason first." in script
+    assert "Cleared. Saved as not the same person, with your reason." in script
+    assert "Saving…" in script
+    assert script.index("Possible matches to review") < script.index("Screening history") < script.index("Run screening now")
+    assert "Person id" not in script
+    assert "YYYY-MM" not in script
+    assert "Screening history" in script
+    assert "SAM.gov's listing doesn't include this field." in script
     assert "Same person — confirmed exclusion" in script
 
 
@@ -974,6 +983,8 @@ def test_open_reviews_survives_a_failed_sam_reread() -> None:
             item["list_value"] for item in sam["rows"] if item["label"] == "Exclusion type"
         )
         assert sam["alignment"] == "Probably the same exclusion as the OIG LEIE entry above."
+        assert sam["sam_loaded"] is True
+        assert sam["detail_note"] == ""
         assert view["likelihood"] == "Likely different person"
         assert view["summary"] == "Likely different person — based on the OIG LEIE details above."
         retried = client.post(

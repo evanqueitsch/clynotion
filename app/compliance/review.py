@@ -806,6 +806,14 @@ def _packet_for(practice_id: str, item: dict[str, Any], staff: dict[str, str]) -
         detail = ""
     else:
         detail = stored_note or "The full list entry is not stored on this result yet. The match result is unchanged."
+    sam_loaded = (
+        list_name == "sam"
+        and not busy
+        and bool(item.get("list_records"))
+        and "http_" not in stored_note.casefold()
+    )
+    if sam_loaded and not refreshed:
+        detail = ""
     return {
         "result_id": str(item.get("id") or ""),
         "list_name": list_name,
@@ -823,6 +831,7 @@ def _packet_for(practice_id: str, item: dict[str, Any], staff: dict[str, str]) -
         ),
         "detail_note": detail,
         "sam_busy": busy,
+        "sam_loaded": sam_loaded,
         "alignment": "",
     }
 
