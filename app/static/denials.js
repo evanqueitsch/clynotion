@@ -480,8 +480,10 @@
   if (settingsHome) settingsHome.addEventListener("click", () => { window.location.hash = ""; });
   const settingsButton = $("btn-top-settings");
   if (settingsButton) settingsButton.addEventListener("click", () => {
-    const same = (window.location.hash || "") === "#settings";
-    if (!same) window.location.hash = "#settings";
+    if ((window.location.hash || "") !== "#settings") {
+      window.location.hash = "#settings";
+      return;
+    }
     openSettings();
   });
 })();

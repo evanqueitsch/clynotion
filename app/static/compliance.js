@@ -799,9 +799,12 @@
     link.click();
   }
 
+  let settingsPaint = 0;
+
   async function renderSettings() {
     const root = $("settings-compliance");
     if (!root || !ui()) return;
+    const paint = ++settingsPaint;
     root.innerHTML = "";
     let data;
     try {
@@ -809,6 +812,8 @@
     } catch (error) {
       return;
     }
+    if (paint !== settingsPaint) return;
+    root.innerHTML = "";
     const title = document.createElement("h3");
     title.textContent = "Exclusion screening and audit log";
     root.appendChild(title);
@@ -866,27 +871,17 @@
     glass.className = "meta";
     glass.textContent = data.break_glass || "";
     root.appendChild(glass);
-    const backup = document.createElement("p");
-    backup.className = "meta";
-    backup.textContent = data.backup_status || "";
-    root.appendChild(backup);
-    root.appendChild(button("Run restore test", "ghost", async function () {
-      try {
-        await ui().api("/compliance/restore-test", { method: "POST" });
-        ui().setStatus($("settings-status"), "Restore test finished. No email was sent.", "ok");
-        await renderSettings();
-      } catch (error) {
-        ui().setStatus($("settings-status"), error.message, "error");
-      }
-    }));
     const idleLabel = document.createElement("label");
-    idleLabel.textContent = "Sign out after minutes of inactivity";
+    idleLabel.appendChild(document.createTextNode("Sign out after "));
     const idleInput = document.createElement("input");
     idleInput.type = "number";
     idleInput.min = "5";
     idleInput.max = "60";
     idleInput.value = String(data.idle_minutes || 15);
+    idleInput.style.width = "4.5rem";
+    idleInput.style.margin = "0 0.35rem";
     idleLabel.appendChild(idleInput);
+    idleLabel.appendChild(document.createTextNode(" minutes of inactivity"));
     root.appendChild(idleLabel);
     root.appendChild(button("Save compliance settings", "primary", async function () {
       try {
@@ -905,6 +900,26 @@
         ui().setStatus($("settings-status"), error.message, "error");
       }
     }));
+    const backup = document.createElement("p");
+    backup.className = "meta";
+    backup.textContent = data.backup_status || "";
+    root.appendChild(backup);
+    const restoreResult = document.createElement("p");
+    restoreResult.className = "status";
+    const restoreButton = button("Run restore test", "ghost", async function () {
+      restoreResult.textContent = "Running…";
+      restoreResult.className = "status";
+      try {
+        await ui().api("/compliance/restore-test", { method: "POST" });
+        restoreResult.className = "status";
+        restoreResult.textContent = "Restore test finished. No email was sent.";
+      } catch (error) {
+        restoreResult.className = "status error";
+        restoreResult.textContent = error.message || "Restore test did not run.";
+      }
+    });
+    root.appendChild(restoreButton);
+    root.appendChild(restoreResult);
   }
 
   const screeningHome = $("btn-screening-home");

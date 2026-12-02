@@ -216,7 +216,7 @@ def get_current_user(
     request: Request,
     creds: Annotated[Optional[HTTPAuthorizationCredentials], Depends(_security)],
 ) -> User:
-    from app.session_policy import WARN_SECONDS, rejection
+    from app.session_policy import rejection
 
     token = _token_from_request(request, creds)
     if not token:
@@ -244,11 +244,9 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="This Workspace account is suspended or deleted.",
         )
-    last = int(payload.get("la") or payload.get("iat") or 0)
-    if request.cookies.get(COOKIE_NAME) and int(time.time()) - last >= WARN_SECONDS:
-        response = Response()
-        # The real response is injected below when the route uses it. Cookie refresh
-        # is applied by the middleware helper when the request carried the session cookie.
+    if request.cookies.get(COOKIE_NAME):
+        # This request is activity. Refresh last-activity before the handler can
+        # shorten the idle limit, so the person saving is not signed out.
         request.state.refreshed_token = issue_token(
             user,
             iat=int(payload.get("iat") or 0),
