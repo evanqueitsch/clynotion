@@ -386,7 +386,35 @@ def health() -> dict[str, Any]:
         "audit_drive": "configured" if flags.get("drive") else "not_configured",
         "integrity": "on" if flags.get("integrity") else "off",
         "sam": _sam_health(),
+        **_backup_health(),
     }
+
+
+def _backup_health() -> dict[str, str]:
+    from app.backups import backup_status, bucket_name
+    from app.compliance.store import compliance_store
+
+    practices = []
+    try:
+        practices = list(compliance_store.practices())
+    except Exception:
+        practices = []
+    backup = "not_configured" if not bucket_name() else "not_run"
+    restore = "not_run"
+    for practice_id in practices:
+        try:
+            item = backup_status(practice_id)
+        except Exception:
+            continue
+        if item["backup"] == "failed":
+            backup = "failed"
+        elif item["backup"] == "ok" and backup != "failed":
+            backup = "ok"
+        if item["restore_test"] == "failed":
+            restore = "failed"
+        elif item["restore_test"] == "passed" and restore != "failed":
+            restore = "passed"
+    return {"backup": backup, "restore_test": restore}
 
 
 def _sam_health() -> str:
