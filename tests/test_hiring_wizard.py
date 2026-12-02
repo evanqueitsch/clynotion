@@ -309,7 +309,7 @@ def test_quickbooks_invite_is_separate_from_handoff(monkeypatch) -> None:
         candidate_full_name="Near Sample",
         candidate_first_name="Near",
         start_date="11/18/2026",
-        response_deadline="12/01/2026",
+        response_deadline="12/31/2026",
         direct_client_access=False,
     )
     access_store.set_assignment("practice-a", "casey.example@example.com", "billing")

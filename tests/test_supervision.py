@@ -395,3 +395,20 @@ def test_archived_clinician_is_hidden_on_the_supervision_tab_and_kept_in_the_fil
     assert stored and stored_approval
     viewed = client.get("/billing/eligibility?on=" + _today().isoformat(), headers=_alice()).json()
     assert all(item["subject_id"] != gone["id"] for item in viewed["cells"])
+
+
+def test_home_open_goes_to_credentialing_supervision_with_the_clinician_selected() -> None:
+    page = open("app/static/index.html", encoding="utf-8").read()
+    handler = page.split("async function openObligation", 1)[1].split("async function openSupervision", 1)[0]
+    assert handler.index("supervisor-record") < handler.index('ob.source === "supervision"')
+    assert "/#credentialing?section=supervision" in handler
+    assert 'ref.indexOf("gap:") === 0' in handler
+    assert "openSession(ob.source_ref)" in handler
+    assert 'ob.source !== "supervisor-record"' in page
+    script = open("app/static/supervision.js", encoding="utf-8").read()
+    prefill = script.split("const known =", 1)[1].split("const listTitle", 1)[0]
+    assert "clinician.value = prefillId" in prefill
+    assert "Save supervisor" not in prefill
+    assert "/credentialing/supervision/relationships" not in prefill
+    opener = open("app/static/credentialing.js", encoding="utf-8").read()
+    assert 'showSection("supervision", params.get("add")' in opener

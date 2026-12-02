@@ -1462,7 +1462,7 @@
     return (value || "").split(";").map((item) => item.trim()).filter(Boolean);
   }
 
-  function showSection(name) {
+  function showSection(name, prefillId) {
     ["grid", "profiles", "payers", "import", "supervision"].forEach((item) => {
       $("cg-" + item + "-section").classList.toggle("hidden", item !== name);
       const tab = $("cg-tab-" + item);
@@ -1471,7 +1471,7 @@
       tab.classList.toggle("ghost", !selected);
       tab.setAttribute("aria-selected", selected ? "true" : "false");
     });
-    if (name === "supervision" && window.renderSupervision) window.renderSupervision();
+    if (name === "supervision" && window.renderSupervision) window.renderSupervision(prefillId || "");
   }
 
   async function postFiles(path) {
@@ -1551,7 +1551,7 @@
     try {
       await reload();
       if (params.get("section") === "supervision") {
-        showSection("supervision");
+        showSection("supervision", params.get("add") || "");
       } else if (params.get("profile")) {
         showSection("profiles");
         const picker = document.getElementById("cg-profile-pick");

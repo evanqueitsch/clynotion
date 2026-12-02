@@ -80,7 +80,7 @@
     }
   }
 
-  async function renderSupervision() {
+  async function renderSupervision(prefillId) {
     const ui = bridge();
     const root = $("cg-supervision-section");
     if (!root) return;
@@ -126,6 +126,16 @@
     });
     root.appendChild(add);
     root.appendChild(addForm);
+    const known = (data.supervisees || []).some((item) => item.id === prefillId);
+    if (prefillId && known) {
+      addForm.hidden = false;
+      const clinician = addForm.querySelector('[data-field="supervisee"] select');
+      if (clinician) {
+        clinician.value = prefillId;
+        addForm.scrollIntoView({ block: "nearest" });
+        clinician.focus();
+      }
+    }
 
     const listTitle = document.createElement("h3");
     listTitle.textContent = "Supervisors on file";
