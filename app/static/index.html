@@ -1313,13 +1313,13 @@
     <p id="idle-warning-text">You will be signed out in about a minute unless you continue.</p>
     <button id="idle-stay" type="button">Stay signed in</button>
   </div>
-  <script src="/static/credentialing.js?v=0.30.23"></script>
-  <script src="/static/supervision.js?v=0.30.23"></script>
-  <script src="/static/billing.js?v=0.30.23"></script>
+  <script src="/static/credentialing.js?v=0.30.24"></script>
+  <script src="/static/supervision.js?v=0.30.24"></script>
+  <script src="/static/billing.js?v=0.30.24"></script>
   <script src="/static/employee.js?v=0.24.4"></script>
-  <script src="/static/denials.js?v=0.30.23"></script>
+  <script src="/static/denials.js?v=0.30.24"></script>
   <script src="/static/hiring.js?v=0.30.4"></script>
-  <script src="/static/compliance.js?v=0.30.23"></script>
+  <script src="/static/compliance.js?v=0.30.24"></script>
   <script>
     const state = {
       token: null,
@@ -1414,6 +1414,9 @@
           errField = String(detail.field || "");
         }
         if (!msg) msg = res.statusText || "Something went wrong.";
+        if (res.status === 401 && path !== "/auth/token" && path !== "/auth/logout") {
+          handleUnauthorized(msg);
+        }
         const err = new Error(msg);
         err.payload = data;
         err.status = res.status;
@@ -1465,6 +1468,51 @@
       if (!localStorage.getItem(START_KEY)) localStorage.setItem(START_KEY, String(Date.now()));
     }
 
+    const ACTIVITY_REFRESH_MS = 30 * 1000;
+    let activityRefreshAt = 0;
+    let activityRefresh = null;
+    let endingSession = false;
+
+    function sessionEndedReason(msg) {
+      const minutes = Math.round((sessionPolicy.idle_seconds || 15 * 60) / 60);
+      if (msg === "session expired") return "Signed out after " + minutes + " minutes of inactivity.";
+      if (msg === "token expired") return "Signed out after 12 hours.";
+      return "";
+    }
+
+    function handleUnauthorized(msg) {
+      const reason = sessionEndedReason(msg);
+      if (!(reason || state.user || state.token)) return;
+      expireToSignIn(reason || msg || "Signed out.");
+    }
+
+    function expireToSignIn(reason) {
+      if (endingSession) return;
+      endingSession = true;
+      doLogout(reason).finally(function () { endingSession = false; });
+    }
+
+    function noteActivity() {
+      if (state.user || state.token) refreshServerActivity(false);
+    }
+
+    function refreshServerActivity(force) {
+      if (!state.user && !state.token) return null;
+      const now = Date.now();
+      if (!force && activityRefreshAt && now - activityRefreshAt < ACTIVITY_REFRESH_MS) return activityRefresh;
+      if (activityRefresh) return activityRefresh;
+      activityRefreshAt = now;
+      activityRefresh = api("/auth/activity", { method: "POST" }).then(function () {
+        markActivity();
+        checkIdle();
+      }).catch(function () {
+        activityRefreshAt = 0;
+      }).finally(function () {
+        activityRefresh = null;
+      });
+      return activityRefresh;
+    }
+
     function armIdle() {
       clearIdle();
       if (!state.user && !state.token) return;
@@ -1514,9 +1562,7 @@
     }
 
     function staySignedIn() {
-      markActivity();
-      const warning = $("idle-warning");
-      if (warning) hideIdleWarning(warning);
+      return refreshServerActivity(true);
     }
 
     function setSignedInChrome(me) {
@@ -1541,7 +1587,7 @@
 
     ["click", "keydown", "mousemove", "touchstart"].forEach((name) => {
       document.addEventListener(name, () => {
-        if (state.user || state.token) markActivity();
+        noteActivity();
       }, { passive: true });
     });
     window.addEventListener("storage", (event) => {
@@ -1599,7 +1645,8 @@
       state.user = null;
       setSignedInChrome(null);
       show("auth-panel");
-      setStatus($("auth-status"), reason || "Signed out", "ok");
+      const ended = reason && (String(reason).indexOf("inactivity") >= 0 || String(reason).indexOf("12 hours") >= 0);
+      setStatus($("auth-status"), reason || "Signed out", ended ? "error" : "ok");
       await bootstrapAuth();
     }
 
@@ -1916,6 +1963,7 @@
           credentials: "include",
         });
         if (!res.ok) {
+          if (res.status === 401) handleUnauthorized("");
           setStatus($("time-admin-status"), "Could not download the CSV.", "error");
           return;
         }
@@ -4114,7 +4162,10 @@
             body: fd,
           });
           const data = await res.json();
-          if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : res.statusText);
+          if (!res.ok) {
+            if (res.status === 401) handleUnauthorized(typeof data.detail === "string" ? data.detail : "");
+            throw new Error(typeof data.detail === "string" ? data.detail : res.statusText);
+          }
           const msg = data.verified
             ? `Check-in verified for ${data.display_name} (score ${data.claimed_score}).`
             : `Check-in NOT verified for ${data.display_name} (score ${data.claimed_score} < ${data.threshold}).`;
@@ -4130,7 +4181,10 @@
           body: fd,
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : res.statusText);
+        if (!res.ok) {
+          if (res.status === 401) handleUnauthorized(typeof data.detail === "string" ? data.detail : "");
+          throw new Error(typeof data.detail === "string" ? data.detail : res.statusText);
+        }
         const idx = state.clinicians.findIndex((c) => c.clinician_id === id);
         if (idx >= 0) state.clinicians[idx] = data;
         renderRoster();
@@ -4159,6 +4213,7 @@
       if (!res.ok) {
         const d = data && data.detail;
         const msg = typeof d === "string" ? d : (d && JSON.stringify(d)) || res.statusText;
+        if (res.status === 401) handleUnauthorized(typeof d === "string" ? d : "");
         throw new Error(msg);
       }
       setStatus($("capture-status"), "Draft ready", "ok");

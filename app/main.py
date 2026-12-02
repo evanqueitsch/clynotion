@@ -454,6 +454,17 @@ def auth_session(user: CurrentUser) -> dict[str, int]:
     return session_view(user.practice_id)
 
 
+@app.post("/auth/activity")
+def auth_activity(user: CurrentUser) -> dict[str, bool]:
+    """Record that the signed-in person is still here.
+
+    The session cookie's last-activity is refreshed by the auth dependency.
+    This does not write clinical records and does not send mail.
+    """
+    del user
+    return {"ok": True}
+
+
 @app.get("/auth/me", response_model=MeResponse)
 def auth_me(user: CurrentUser) -> MeResponse:
     return MeResponse(
