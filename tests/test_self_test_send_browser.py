@@ -143,6 +143,10 @@ def test_reload_shows_rejected_sends_and_click_stays_beside_the_button(tmp_path)
             page.route("**/auth/me", lambda route: route.fulfill(
                 json={"user_id": "user-alice", "username": "alice", "practice_id": "practice-a", "email": "operations@heart4change.org"}
             ))
+            page.route("**/auth/session", lambda route: route.fulfill(
+                json={"idle_minutes": 15, "idle_seconds": 900, "warn_seconds": 60, "absolute_seconds": 12 * 60 * 60}
+            ))
+            page.route("**/auth/activity", lambda route: route.fulfill(json={"ok": True}))
             page.route("**/access/me", lambda route: route.fulfill(
                 json={
                     "landing": "home",

@@ -83,6 +83,35 @@ def test_saved_idle_minutes_reload_and_do_not_end_the_session() -> None:
     client.cookies.clear()
 
 
+def test_stay_signed_in_refreshes_activity_through_six_minutes() -> None:
+    from app.auth import COOKIE_NAME, token_payload
+    from app.session_policy import rejection
+
+    client.cookies.clear()
+    saved = client.put("/compliance/settings", headers=_alice(), json={"idle_minutes": 5})
+    assert saved.status_code == 200, saved.text
+    user = User("user-alice", "alice", "practice-a", "alice@example.com")
+    started = int(time.time())
+    original_la = started - 4 * 60
+    token = issue_token(user, iat=original_la, la=original_la)
+    client.cookies.set(COOKIE_NAME, token)
+    stayed = client.post("/auth/activity")
+    assert stayed.status_code == 200, stayed.text
+    refreshed = _session_cookie(stayed, COOKIE_NAME)
+    assert refreshed
+    payload = token_payload(refreshed)
+    assert int(payload["la"]) >= started
+    six_minutes = original_la + 6 * 60
+    assert rejection(payload, "practice-a", now=six_minutes) == ""
+    assert rejection({"iat": original_la, "la": original_la}, "practice-a", now=six_minutes) == "idle"
+    client.cookies.set(COOKIE_NAME, refreshed)
+    me = client.get("/auth/me")
+    assert me.status_code == 200, me.text
+    reset = client.put("/compliance/settings", headers=_alice(), json={"idle_minutes": 15})
+    assert reset.status_code == 200, reset.text
+    client.cookies.clear()
+
+
 def test_settings_name_the_coo_and_keep_idle_in_range() -> None:
     seen = client.get("/compliance/settings", headers=_alice())
     assert seen.status_code == 200, seen.text
@@ -109,8 +138,20 @@ def test_settings_name_the_coo_and_keep_idle_in_range() -> None:
     assert page.index("</main>") < page.index('id="idle-warning"')
     show = page.split("function showIdleWarning", 1)[1].split("function hideIdleWarning", 1)[0]
     assert "markActivity" not in show
+    refresh = page.split("function refreshServerActivity", 1)[1].split("function armIdle", 1)[0]
+    assert "/auth/activity" in refresh
+    assert refresh.index("/auth/activity") < refresh.index("markActivity()")
     stay = page.split("function staySignedIn", 1)[1].split("function setSignedInChrome", 1)[0]
-    assert "markActivity()" in stay
+    assert "refreshServerActivity(true)" in stay
+    listeners = page.split('["click", "keydown", "mousemove", "touchstart"]', 1)[1].split("window.addEventListener", 1)[0]
+    assert "noteActivity()" in listeners
+    assert "markActivity" not in listeners
+    api_fn = page.split("async function api", 1)[1].split("function authErrorMessage", 1)[0]
+    assert "res.status === 401" in api_fn
+    assert "handleUnauthorized" in api_fn
+    assert 'show("auth-panel")' in page
+    assert "Signed out after " in page
+    assert "minutes of inactivity." in page
     script = open("app/static/compliance.js", encoding="utf-8").read()
     assert "Sign out after " in script
     assert "minutes of inactivity" in script

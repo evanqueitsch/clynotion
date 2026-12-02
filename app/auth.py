@@ -200,13 +200,34 @@ def decode_token(token: str) -> User:
     return user
 
 
+def _last_activity(token: str) -> Optional[int]:
+    try:
+        payload = token_payload(token)
+    except HTTPException:
+        return None
+    return int(payload.get("la") or payload.get("iat") or 0)
+
+
 def _token_from_request(
     request: Request,
     creds: Optional[HTTPAuthorizationCredentials],
 ) -> Optional[str]:
+    bearer = ""
     if creds is not None and creds.scheme.lower() == "bearer" and creds.credentials:
-        return creds.credentials
-    cookie = request.cookies.get(COOKIE_NAME)
+        bearer = creds.credentials
+    cookie = request.cookies.get(COOKIE_NAME) or ""
+    if bearer and cookie:
+        bearer_la = _last_activity(bearer)
+        cookie_la = _last_activity(cookie)
+        if bearer_la is None:
+            return cookie
+        if cookie_la is None:
+            return bearer
+        # A Stay signed in call refreshes the cookie. Keep using that if the
+        # page is still sending an older bearer from sign-in.
+        return bearer if bearer_la >= cookie_la else cookie
+    if bearer:
+        return bearer
     if cookie:
         return cookie
     return None
