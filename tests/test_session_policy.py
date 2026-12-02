@@ -100,6 +100,17 @@ def test_settings_name_the_coo_and_keep_idle_in_range() -> None:
     page = open("app/static/index.html", encoding="utf-8").read()
     assert "clynotion.activity" in page
     assert "about a minute" in page
+    assert 'role="alertdialog"' in page
+    assert 'aria-live="assertive"' in page
+    assert "Stay signed in" in page
+    assert "position: fixed" in page
+    topbar = page.split('id="topbar-user"', 1)[1].split("</div>", 1)[0]
+    assert "idle-warning" not in topbar
+    assert page.index("</main>") < page.index('id="idle-warning"')
+    show = page.split("function showIdleWarning", 1)[1].split("function hideIdleWarning", 1)[0]
+    assert "markActivity" not in show
+    stay = page.split("function staySignedIn", 1)[1].split("function setSignedInChrome", 1)[0]
+    assert "markActivity()" in stay
     script = open("app/static/compliance.js", encoding="utf-8").read()
     assert "Sign out after " in script
     assert "minutes of inactivity" in script
