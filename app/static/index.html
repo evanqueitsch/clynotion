@@ -254,6 +254,23 @@
       color: var(--danger);
     }
     .hidden { display: none !important; }
+    #idle-warning {
+      position: fixed;
+      top: 0.75rem;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 1000;
+      width: min(36rem, calc(100vw - 1.5rem));
+      margin: 0;
+      padding: 0.9rem 1rem;
+      background: #fdecea;
+      border: 1px solid #e3a9a9;
+      color: var(--danger);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+    }
+    #idle-warning p { margin: 0 0 0.7rem; font-weight: 600; }
+    #idle-warning button { background: var(--accent); color: #fff; }
     .check-row { display: flex; gap: 0.55rem; align-items: flex-start; margin: 0.35rem 0; }
     .check-row input { width: auto; margin: 0.15rem 0 0; }
     .time-links { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0.35rem 0 0.85rem; }
@@ -690,7 +707,6 @@
       <div class="topbar-user hidden" id="topbar-user">
         <span class="who" id="signed-in-as"></span>
         <span class="meta" id="idle-note">Signs out after 15 minutes of inactivity.</span>
-        <span class="status error hidden" id="idle-warning"></span>
         <button id="btn-top-settings" class="ghost hidden" type="button">Settings</button>
         <button id="btn-top-roles" class="primary" type="button">Roles &amp; access</button>
         <button id="btn-logout" type="button">Sign out</button>
@@ -1293,13 +1309,17 @@
 
     <footer>Clynotion</footer>
   </main>
-  <script src="/static/credentialing.js?v=0.30.22"></script>
-  <script src="/static/supervision.js?v=0.30.22"></script>
-  <script src="/static/billing.js?v=0.30.22"></script>
+  <div id="idle-warning" class="hidden" role="alertdialog" aria-live="assertive" aria-modal="true" aria-labelledby="idle-warning-text" aria-hidden="true">
+    <p id="idle-warning-text">You will be signed out in about a minute unless you continue.</p>
+    <button id="idle-stay" type="button">Stay signed in</button>
+  </div>
+  <script src="/static/credentialing.js?v=0.30.23"></script>
+  <script src="/static/supervision.js?v=0.30.23"></script>
+  <script src="/static/billing.js?v=0.30.23"></script>
   <script src="/static/employee.js?v=0.24.4"></script>
-  <script src="/static/denials.js?v=0.30.22"></script>
+  <script src="/static/denials.js?v=0.30.23"></script>
   <script src="/static/hiring.js?v=0.30.4"></script>
-  <script src="/static/compliance.js?v=0.30.22"></script>
+  <script src="/static/compliance.js?v=0.30.23"></script>
   <script>
     const state = {
       token: null,
@@ -1430,6 +1450,8 @@
     function clearIdle() {
       if (idleTimer) window.clearTimeout(idleTimer);
       idleTimer = 0;
+      const warning = $("idle-warning");
+      if (warning) hideIdleWarning(warning);
     }
 
     function activityStamp() {
@@ -1469,14 +1491,32 @@
         return;
       }
       if (warning) {
-        if (idleFor >= limit - warn) {
-          warning.classList.remove("hidden");
-          warning.textContent = "You will be signed out in about a minute unless you continue.";
-        } else {
-          warning.classList.add("hidden");
-          warning.textContent = "";
-        }
+        if (idleFor >= limit - warn) showIdleWarning(warning);
+        else hideIdleWarning(warning);
       }
+    }
+
+    function showIdleWarning(warning) {
+      const wasHidden = warning.classList.contains("hidden");
+      warning.classList.remove("hidden");
+      warning.setAttribute("aria-hidden", "false");
+      if (!wasHidden) return;
+      const stay = $("idle-stay");
+      if (stay) stay.focus();
+    }
+
+    function hideIdleWarning(warning) {
+      if (warning.classList.contains("hidden")) return;
+      const stay = $("idle-stay");
+      if (stay && document.activeElement === stay) stay.blur();
+      warning.classList.add("hidden");
+      warning.setAttribute("aria-hidden", "true");
+    }
+
+    function staySignedIn() {
+      markActivity();
+      const warning = $("idle-warning");
+      if (warning) hideIdleWarning(warning);
     }
 
     function setSignedInChrome(me) {
@@ -1507,6 +1547,8 @@
     window.addEventListener("storage", (event) => {
       if (event.key === ACTIVITY_KEY) checkIdle();
     });
+    const stayButton = $("idle-stay");
+    if (stayButton) stayButton.addEventListener("click", staySignedIn);
 
     const ROLE_OPTIONS = [
       { value: "admin", label: "Admin" },
