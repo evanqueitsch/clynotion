@@ -84,7 +84,7 @@ def _view_for(enrollment: dict[str, Any], on: date) -> str:
 
 def matrix_for(practice_id: str, on: date) -> dict[str, Any]:
     from app.credentialing.store import credentialing_store
-    from app.credentialing.supervision import billing_unblocked
+    from app.credentialing.supervision import billing_unblocked, relationships_covering
 
     _, row = credentialing_store._load_practice(practice_id)
     clinicians = [
@@ -133,6 +133,10 @@ def matrix_for(practice_id: str, on: date) -> dict[str, Any]:
                     "program": chosen["label"],
                     "status": view,
                     "reason": reason,
+                    "supervised_by": [
+                        f"{item['supervisor']} ({item['license_type']}), {item['kind_label'].lower()}, {item['relationship_label']}"
+                        for item in relationships_covering(row, str(subject.get("id") or ""), on)
+                    ],
                     "license_type": subject.get("license_type") or "",
                     "promise_specialty": subject.get("promise_specialty") or "",
                     "group_assignment": subject.get("group_assignment") or "",

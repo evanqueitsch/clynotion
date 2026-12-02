@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.auth import User, issue_token
 from app.compliance.store import compliance_store
+from app.crypto import encrypt_utf8, generate_key
 from app.credentialing.store import credentialing_store
 from app.main import app
 from app.platform.due import due_engine
@@ -412,3 +414,123 @@ def test_home_open_goes_to_credentialing_supervision_with_the_clinician_selected
     assert "/credentialing/supervision/relationships" not in prefill
     opener = open("app/static/credentialing.js", encoding="utf-8").read()
     assert 'showSection("supervision", params.get("add")' in opener
+
+
+def test_one_staff_and_one_outside_can_cover_the_same_dates() -> None:
+    pre = _person("Testperson Matrix", "LSW")
+    staff = _person("Sample Supervisor", "LCSW")
+    payer = _payer("Sample Payer B", "medicaid_mco")
+    on = _today().isoformat()
+    internal = _relate(pre, staff, "licensure")
+    outside = client.post(
+        "/credentialing/supervision/relationships",
+        headers=_alice(),
+        json={
+            "subject_id": pre["id"],
+            "supervisor_kind": "outside",
+            "outside_name": "Sample Supervisor",
+            "outside_license_type": "LPC",
+            "outside_paid": "no",
+            "relationship_type": "billing",
+            "started_on": "2026-01-01",
+        },
+    )
+    assert outside.status_code == 200, outside.text
+    second_staff = _relate(pre, staff, "billing")
+    assert second_staff["id"] != internal["id"]
+    listed = client.get("/credentialing/supervision", headers=_alice()).json()
+    mine = [item for item in listed["relationships"] if item["subject_id"] == pre["id"]]
+    assert {item["supervisor_kind"] for item in mine} >= {"staff", "outside"}
+    assert all(item.get("source_ref") != "gap:" + pre["id"] for item in _bands(client.get("/home", headers=_alice()).json()))
+    looked = client.get(
+        "/credentialing/supervision/on?subject_id=" + pre["id"] + "&on=" + on,
+        headers=_alice(),
+    ).json()
+    assert len(looked["relationships"]) >= 2
+    assert {item["kind_label"] for item in looked["relationships"]} >= {"On staff", "Outside"}
+    viewed = client.get("/billing/eligibility?on=" + on, headers=_alice()).json()
+    cell = _cell(viewed, pre, payer)
+    assert cell["status"] == "not_billable"
+    assert cell["reason"] == WHY
+    assert any("on staff" in line for line in cell["supervised_by"])
+    assert any("outside" in line for line in cell["supervised_by"])
+    approved = _approve(second_staff["id"], "ma", "approved")
+    assert approved.status_code == 200, approved.text
+    opened = client.get("/billing/eligibility?on=" + on, headers=_alice()).json()
+    clear = _cell(opened, pre, payer)
+    assert clear["reason"] == ""
+    assert len(clear["supervised_by"]) >= 2
+
+
+def test_existing_supervision_file_is_unchanged_when_it_is_only_read(monkeypatch, tmp_path) -> None:
+    key = generate_key()
+    monkeypatch.setenv("ATTUNE_DATA_ENCRYPTION_KEY", key)
+    monkeypatch.setenv("ATTUNE_CREDENTIALING_PERSISTENCE", "file")
+    path = tmp_path / "credentialing.enc"
+    monkeypatch.setenv("ATTUNE_CREDENTIALING_DATA_PATH", str(path))
+    payload = {
+        "version": 1,
+        "practices": {
+            "practice-a": {
+                "subjects": {
+                    "testperson-matrix": {
+                        "id": "testperson-matrix",
+                        "name": "Testperson Matrix",
+                        "kind": "clinician",
+                        "active": True,
+                        "archived": False,
+                        "license_type": "LSW",
+                    }
+                },
+                "payers": {},
+                "enrollments": {},
+                "reveal_audit": [],
+                "reportable_changes": [],
+                "supervised_arrangements": [],
+                "supervisor_relationships": [
+                    {
+                        "id": "rel-stored",
+                        "subject_id": "testperson-matrix",
+                        "supervisor_kind": "staff",
+                        "supervisor_subject_id": "sample-supervisor",
+                        "outside_name": "",
+                        "outside_license_type": "",
+                        "outside_paid": "",
+                        "relationship_type": "licensure",
+                        "started_on": "2026-01-01",
+                        "ended_on": "",
+                        "note": "",
+                    }
+                ],
+                "payer_approvals": [
+                    {
+                        "id": "appr-stored",
+                        "relationship_id": "rel-stored",
+                        "program": "ma",
+                        "status": "not_approved",
+                        "effective_on": "",
+                        "ended_on": "",
+                        "attestation_note": "",
+                    }
+                ],
+            }
+        },
+    }
+    encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+    path.write_bytes(encrypt_utf8(encoded))
+    before = path.read_bytes()
+    credentialing_store._file_cache.clear()
+    try:
+        from app.credentialing.reminders import sync_stored_practices
+
+        sync_stored_practices()
+        seen = client.get("/credentialing/supervision", headers=_alice())
+        assert seen.status_code == 200, seen.text
+        body = seen.json()
+        assert any(item["id"] == "rel-stored" for item in body["relationships"])
+        assert any(item["id"] == "appr-stored" for item in body["approvals"])
+        matrix = client.get("/billing/eligibility?on=2026-12-02", headers=_alice())
+        assert matrix.status_code == 200, matrix.text
+        assert path.read_bytes() == before
+    finally:
+        credentialing_store._file_cache.clear()

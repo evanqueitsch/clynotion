@@ -416,6 +416,22 @@ def _supervision_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=400, detail=str(exc))
 
 
+@router.get("/supervision/on")
+def supervision_on(user: CurrentUser, subject_id: str = "", on: str = "") -> dict[str, Any]:
+    """Who supervised this clinician on one date. Reads records. Does not write them."""
+    _need(user, CREDENTIALING_MANAGE)
+    from datetime import date as date_cls
+
+    from app.credentialing.supervision import relationships_covering
+
+    try:
+        day = date_cls.fromisoformat(on[:10]) if on else date_cls.today()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Use a YYYY-MM-DD date.") from exc
+    _, row = credentialing_store._load_practice(user.practice_id)
+    return {"on": day.isoformat(), "subject_id": subject_id, "relationships": relationships_covering(row, subject_id, day)}
+
+
 @router.get("/supervision")
 def get_supervision(user: CurrentUser) -> dict[str, Any]:
     _need(user, CREDENTIALING_MANAGE)

@@ -140,15 +140,72 @@
     const listTitle = document.createElement("h3");
     listTitle.textContent = "Supervisors on file";
     root.appendChild(listTitle);
+    const split = document.createElement("p");
+    split.className = "meta";
+    split.textContent = "A clinician can have one supervisor on staff and one outside supervisor at the same time.";
+    root.appendChild(split);
     if (!(data.relationships || []).length) {
       const empty = document.createElement("p");
       empty.className = "meta";
       empty.textContent = "None recorded yet.";
       root.appendChild(empty);
     }
+    const grouped = [];
     (data.relationships || []).forEach((item) => {
-      root.appendChild(savedRelationship(ui, data, item));
+      let group = grouped.find((entry) => entry.id === item.subject_id);
+      if (!group) {
+        group = { id: item.subject_id, name: item.supervisee, items: [] };
+        grouped.push(group);
+      }
+      group.items.push(item);
     });
+    grouped.forEach((group) => {
+      const heading = document.createElement("h3");
+      heading.textContent = group.name;
+      root.appendChild(heading);
+      group.items.forEach((item) => root.appendChild(savedRelationship(ui, data, item)));
+    });
+    root.appendChild(whoSupervised(ui, data));
+  }
+
+  function whoSupervised(ui, data) {
+    const box = document.createElement("div");
+    const title = document.createElement("h3");
+    title.textContent = "Who supervised on this date";
+    box.appendChild(title);
+    const clinician = select(
+      [["", "Choose a clinician"]].concat((data.supervisees || []).map((item) => [item.id, item.name]))
+    );
+    const day = dateInput("");
+    const show = document.createElement("button");
+    show.type = "button";
+    show.className = "ghost";
+    show.textContent = "Show supervisors";
+    const answer = document.createElement("div");
+    show.addEventListener("click", async () => {
+      answer.innerHTML = "";
+      try {
+        const found = await ui.api(
+          "/credentialing/supervision/on?subject_id=" + encodeURIComponent(clinician.value) + "&on=" + encodeURIComponent(day.value)
+        );
+        if (!(found.relationships || []).length) {
+          answer.textContent = "No supervisor covers that date.";
+          return;
+        }
+        found.relationships.forEach((item) => {
+          const line = document.createElement("p");
+          line.textContent = item.kind_label + ": " + item.supervisor + " (" + item.license_type + "), " + item.relationship_label;
+          answer.appendChild(line);
+        });
+      } catch (error) {
+        answer.textContent = (error && error.message) || "Could not look that up.";
+      }
+    });
+    box.appendChild(fieldWrap("who_clinician", "Clinician", clinician));
+    box.appendChild(fieldWrap("who_date", "Date", day));
+    box.appendChild(show);
+    box.appendChild(answer);
+    return box;
   }
 
   function relationshipForm(ui, data, saved) {
