@@ -141,6 +141,8 @@ class ComplianceStore:
             found["monthly_screening_enabled"] = bool(found["monthly_screening_enabled"])
             found["integrity_check_enabled"] = bool(found["integrity_check_enabled"])
             found["drive_folder_id"] = str(found.get("drive_folder_id") or "")
+            if raw.get("idle_minutes") not in (None, ""):
+                found["idle_minutes"] = raw.get("idle_minutes")
             return found
 
     def any_enabled(self) -> dict[str, bool]:
