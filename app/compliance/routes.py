@@ -163,7 +163,40 @@ def _settings_public(practice_id: str) -> dict[str, Any]:
             "Role changes are written to the audit log. "
             "A timed emergency grant for someone else is not built yet."
         ),
+        "backup_status": _backup_line(practice_id),
     }
+
+
+def _backup_line(practice_id: str) -> str:
+    from app.backups import backup_status, bucket_name
+
+    item = backup_status(practice_id)
+    if not bucket_name():
+        return (
+            "Off-server backup: Not configured. Encrypted files stay on the server until a "
+            "US backup bucket is connected. No key file is used. Scheduled jobs do not send email."
+        )
+    when = item["backup_at"] or "not yet"
+    restore = item["restore_at"] or "not yet"
+    return (
+        f"Off-server backup: {item['backup']} at {when}. "
+        f"Last restore test: {item['restore_test']} at {restore}. No email is sent."
+    )
+
+
+@router.post("/compliance/restore-test")
+def post_restore_test(user: CurrentUser) -> dict[str, Any]:
+    """Admin only. Restores into a temporary folder, not the live data directory."""
+    _admin(user)
+    from app.backups import run_restore_test
+
+    result = run_restore_test(user.practice_id)
+    if result["status"] == "not_configured":
+        raise HTTPException(
+            status_code=400,
+            detail="Backup storage is not set up yet. Nothing was copied and no email was sent.",
+        )
+    return result
 
 
 @router.get("/compliance/settings")

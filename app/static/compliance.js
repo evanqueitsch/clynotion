@@ -866,6 +866,19 @@
     glass.className = "meta";
     glass.textContent = data.break_glass || "";
     root.appendChild(glass);
+    const backup = document.createElement("p");
+    backup.className = "meta";
+    backup.textContent = data.backup_status || "";
+    root.appendChild(backup);
+    root.appendChild(button("Run restore test", "ghost", async function () {
+      try {
+        await ui().api("/compliance/restore-test", { method: "POST" });
+        ui().setStatus($("settings-status"), "Restore test finished. No email was sent.", "ok");
+        await renderSettings();
+      } catch (error) {
+        ui().setStatus($("settings-status"), error.message, "error");
+      }
+    }));
     const idleLabel = document.createElement("label");
     idleLabel.textContent = "Sign out after minutes of inactivity";
     const idleInput = document.createElement("input");

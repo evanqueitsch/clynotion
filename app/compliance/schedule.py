@@ -71,6 +71,19 @@ def run_scheduled(
             outcome = copy_audit_day(practice_id, day, folder, uploader=uploader)
             compliance_store.save_settings(practice_id, {"last_drive_day": day})
             summary["drive"] = "copied" if outcome.get("status") == "copied" else str(outcome.get("status") or "not_configured")
+        from app.backups import bucket_name, run_backup, run_restore_test
+
+        summary["backup"] = "not_configured"
+        if bucket_name() and local.hour >= 7:
+            day = local.date().isoformat()
+            if str(settings.get("last_backup_day") or "") != day:
+                outcome = run_backup(practice_id, now=local)
+                compliance_store.save_settings(practice_id, {"last_backup_day": day})
+                summary["backup"] = str(outcome.get("status") or "not_configured")
+            quarter = f"{local.year}-Q{(local.month - 1) // 3 + 1}"
+            if local.month in {1, 4, 7, 10} and local.day == 1 and str(settings.get("last_restore_quarter") or "") != quarter:
+                run_restore_test(practice_id, now=local)
+                compliance_store.save_settings(practice_id, {"last_restore_quarter": quarter})
     return summary
 
 

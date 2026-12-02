@@ -172,7 +172,17 @@ class ComplianceStore:
                 settings["drive_folder_id"] = str(updates.get("drive_folder_id") or "").strip()
             if "idle_minutes" in updates and updates.get("idle_minutes") is not None:
                 settings["idle_minutes"] = int(updates["idle_minutes"])
-            for key in ("last_monthly_key", "last_integrity_day", "last_drive_day"):
+            for key in (
+                "last_monthly_key",
+                "last_integrity_day",
+                "last_drive_day",
+                "last_backup_status",
+                "last_backup_at",
+                "last_backup_day",
+                "last_restore_status",
+                "last_restore_at",
+                "last_restore_quarter",
+            ):
                 if key in updates:
                     settings[key] = str(updates.get(key) or "")
             self._save(payload)
