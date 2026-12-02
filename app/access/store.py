@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -488,6 +489,7 @@ class AccessStore:
             assignments[cleaned] = role_id
         else:
             assignments.pop(cleaned, None)
+            row.setdefault("revoked", {})[cleaned] = int(time.time())
         self._save(payload)
         from app.compliance.audit_chain import note_from_request
 
@@ -500,6 +502,26 @@ class AccessStore:
             before={"role": current},
             after={"role": role_id},
         )
+        if not role_id:
+            note_from_request(
+                practice_id,
+                action="access_revoked",
+                object_type="assignment",
+                object_id=cleaned,
+                actor=actor_email,
+                diff={"revoked": True},
+            )
+
+    def revoked_at(self, practice_id: str, email: str) -> int:
+        cleaned = (email or "").strip().lower()
+        if not cleaned:
+            return 0
+        row = self._practice(practice_id, self._load())
+        revoked = row.get("revoked") if isinstance(row.get("revoked"), dict) else {}
+        try:
+            return int(revoked.get(cleaned) or 0)
+        except (TypeError, ValueError):
+            return 0
 
     def account_permissions_for(self, practice_id: str, email: str) -> list[str]:
         """Permissions stored on one mailbox. Empty when the migration added none."""

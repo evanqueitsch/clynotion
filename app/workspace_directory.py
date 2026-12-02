@@ -506,6 +506,111 @@ def _mock_directory_users() -> list[WorkspaceUser]:
     ]
 
 
+_STATUS_CACHE: dict[str, tuple[float, dict[str, str], bool]] = {}
+
+
+def account_block_reason(practice_id: str, email: str) -> str:
+    """'' when the account may sign in. suspended or deleted when Directory says so.
+
+    Uses the existing user-read scope. A failed or incomplete read does not lock
+    everyone out. Mock and off modes do not call Google.
+    """
+    cleaned = (email or "").strip().lower()
+    if not cleaned or "@" not in cleaned or directory_mode() != "live":
+        return ""
+    try:
+        statuses, complete = _directory_statuses(practice_id)
+    except Exception:
+        return ""
+    if statuses is None:
+        return ""
+    reason = statuses.get(cleaned, "")
+    if reason:
+        return reason
+    if complete and cleaned not in statuses:
+        return "deleted"
+    return ""
+
+
+def two_step_report(practice_id: str) -> str:
+    """Per-person 2-Step flags when Directory returns them. Not the org-wide switch."""
+    if directory_mode() != "live":
+        return (
+            "Workspace 2-Step Verification is turned on in the Google Admin console. "
+            "This app cannot confirm that organization-wide switch. "
+            "A connected Directory read can count per-person enrollment only."
+        )
+    rows = _directory_rows(practice_id)
+    if not rows:
+        return (
+            "Directory is not returning 2-Step Verification fields. "
+            "The organization-wide enforcement switch stays in the Google Admin console."
+        )
+    enrolled = sum(1 for row in rows if row.get("isEnrolledIn2Sv") is True)
+    enforced = sum(1 for row in rows if row.get("isEnforcedIn2Sv") is True)
+    if not any("isEnrolledIn2Sv" in row or "isEnforcedIn2Sv" in row for row in rows):
+        return (
+            "The directory read does not include 2-Step Verification fields. "
+            "The organization-wide enforcement switch stays in the Google Admin console."
+        )
+    return (
+        f"{enrolled} of {len(rows)} Workspace accounts are enrolled in 2-Step Verification. "
+        f"{enforced} are marked enforced on the account. "
+        "The organization-wide enforcement switch is not in this directory read."
+    )
+
+
+def _directory_rows(practice_id: str) -> list[dict[str, Any]]:
+    if directory_mode() != "live":
+        return []
+    try:
+        access = _access_token_for_practice(practice_id)
+    except Exception:
+        return []
+    if not access:
+        return []
+    domains = allowed_domains()
+    params = {"maxResults": "200", "projection": "full"}
+    if domains:
+        params["domain"] = domains[0]
+    else:
+        params["customer"] = "my_customer"
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            response = client.get(DIRECTORY_USERS_URL, params=params, headers={"Authorization": f"Bearer {access}"})
+        if response.status_code != 200:
+            return []
+        payload = response.json()
+    except Exception:
+        return []
+    users = payload.get("users") if isinstance(payload, dict) else None
+    return [row for row in users or [] if isinstance(row, dict)]
+
+
+def _directory_statuses(practice_id: str) -> tuple[Optional[dict[str, str]], bool]:
+    cached = _STATUS_CACHE.get(practice_id)
+    now = time.time()
+    if cached and now - cached[0] < 60:
+        return cached[1], cached[2]
+    rows = _directory_rows(practice_id)
+    if not rows and directory_mode() == "live":
+        return None, False
+    statuses: dict[str, str] = {}
+    for row in rows:
+        email = str(row.get("primaryEmail") or "").strip().lower()
+        if not email:
+            continue
+        if row.get("deletionTime"):
+            statuses[email] = "deleted"
+        elif row.get("suspended") or row.get("archived"):
+            statuses[email] = "suspended"
+        else:
+            statuses[email] = ""
+    complete = True
+    _STATUS_CACHE[practice_id] = (now, statuses, complete)
+    return statuses, complete
+
+
 def directory_names_readonly(practice_id: str) -> dict[str, str]:
     """Email to directory name. Uses a stored access token and does not write it."""
     mode = directory_mode()

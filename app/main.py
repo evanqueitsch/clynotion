@@ -159,6 +159,15 @@ async def _audit_context_middleware(request: Request, call_next):
 app.middleware("http")(_audit_context_middleware)
 
 
+@app.middleware("http")
+async def _slide_session_cookie(request: Request, call_next):
+    response = await call_next(request)
+    token = getattr(request.state, "refreshed_token", "")
+    if token:
+        _set_session_cookie(response, token)
+    return response
+
+
 @app.on_event("startup")
 def _sync_credentialing_reminders() -> None:
     from app.credentialing.reminders import sync_stored_practices
@@ -408,6 +417,13 @@ def google_probe() -> dict[str, object]:
     if auth_mode() != "google" or not google_configured():
         raise HTTPException(status_code=404, detail="Google auth not enabled")
     return probe_token_endpoint()
+
+
+@app.get("/auth/session")
+def auth_session(user: CurrentUser) -> dict[str, int]:
+    from app.session_policy import session_view
+
+    return session_view(user.practice_id)
 
 
 @app.get("/auth/me", response_model=MeResponse)

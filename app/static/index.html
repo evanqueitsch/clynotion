@@ -689,7 +689,8 @@
       </div>
       <div class="topbar-user hidden" id="topbar-user">
         <span class="who" id="signed-in-as"></span>
-        <span class="meta" id="idle-note">Signs out after 20 minutes of inactivity.</span>
+        <span class="meta" id="idle-note">Signs out after 15 minutes of inactivity.</span>
+        <span class="status error hidden" id="idle-warning"></span>
         <button id="btn-top-settings" class="ghost hidden" type="button">Settings</button>
         <button id="btn-top-roles" class="primary" type="button">Roles &amp; access</button>
         <button id="btn-logout" type="button">Sign out</button>
@@ -1292,13 +1293,13 @@
 
     <footer>Clynotion</footer>
   </main>
-  <script src="/static/credentialing.js?v=0.30.19"></script>
-  <script src="/static/supervision.js?v=0.30.19"></script>
-  <script src="/static/billing.js?v=0.30.19"></script>
+  <script src="/static/credentialing.js?v=0.30.20"></script>
+  <script src="/static/supervision.js?v=0.30.20"></script>
+  <script src="/static/billing.js?v=0.30.20"></script>
   <script src="/static/employee.js?v=0.24.4"></script>
   <script src="/static/denials.js?v=0.21.0"></script>
   <script src="/static/hiring.js?v=0.30.4"></script>
-  <script src="/static/compliance.js?v=0.30.19"></script>
+  <script src="/static/compliance.js?v=0.30.20"></script>
   <script>
     const state = {
       token: null,
@@ -1421,7 +1422,9 @@
       return map[code] || "Sign-in failed.";
     }
 
-    const IDLE_LIMIT_MS = 20 * 60 * 1000;
+    const ACTIVITY_KEY = "clynotion.activity";
+    const START_KEY = "clynotion.session_start";
+    let sessionPolicy = { idle_seconds: 15 * 60, warn_seconds: 60, absolute_seconds: 12 * 60 * 60 };
     let idleTimer = 0;
 
     function clearIdle() {
@@ -1429,13 +1432,51 @@
       idleTimer = 0;
     }
 
+    function activityStamp() {
+      const raw = localStorage.getItem(ACTIVITY_KEY);
+      const parsed = raw ? Number(raw) : 0;
+      return Number.isFinite(parsed) ? parsed : 0;
+    }
+
+    function markActivity() {
+      localStorage.setItem(ACTIVITY_KEY, String(Date.now()));
+      if (!localStorage.getItem(START_KEY)) localStorage.setItem(START_KEY, String(Date.now()));
+    }
+
     function armIdle() {
       clearIdle();
       if (!state.user && !state.token) return;
-      idleTimer = window.setTimeout(() => {
-        idleTimer = 0;
-        doLogout("Signed out after 20 minutes of inactivity.");
-      }, IDLE_LIMIT_MS);
+      markActivity();
+      idleTimer = window.setInterval(checkIdle, 5000);
+      checkIdle();
+    }
+
+    function checkIdle() {
+      if (!state.user && !state.token) return;
+      const now = Date.now();
+      const start = Number(localStorage.getItem(START_KEY) || now);
+      const idleFor = now - activityStamp();
+      const warning = $("idle-warning");
+      const limit = sessionPolicy.idle_seconds * 1000;
+      const warn = sessionPolicy.warn_seconds * 1000;
+      if (now - start >= sessionPolicy.absolute_seconds * 1000) {
+        doLogout("Signed out after 12 hours.");
+        return;
+      }
+      if (idleFor >= limit) {
+        const minutes = Math.round(sessionPolicy.idle_seconds / 60);
+        doLogout("Signed out after " + minutes + " minutes of inactivity.");
+        return;
+      }
+      if (warning) {
+        if (idleFor >= limit - warn) {
+          warning.classList.remove("hidden");
+          warning.textContent = "You will be signed out in about a minute unless you continue.";
+        } else {
+          warning.classList.add("hidden");
+          warning.textContent = "";
+        }
+      }
     }
 
     function setSignedInChrome(me) {
@@ -1445,6 +1486,12 @@
         if (who) who.textContent = me.email || me.username || "Signed in";
         if (bar) bar.classList.remove("hidden");
         armIdle();
+        api("/auth/session").then((policy) => {
+          if (!policy) return;
+          sessionPolicy = policy;
+          const note = $("idle-note");
+          if (note) note.textContent = "Signs out after " + policy.idle_minutes + " minutes of inactivity.";
+        }).catch(() => {});
       } else {
         if (who) who.textContent = "";
         if (bar) bar.classList.add("hidden");
@@ -1454,8 +1501,11 @@
 
     ["click", "keydown", "mousemove", "touchstart"].forEach((name) => {
       document.addEventListener(name, () => {
-        if (state.user || state.token) armIdle();
+        if (state.user || state.token) markActivity();
       }, { passive: true });
+    });
+    window.addEventListener("storage", (event) => {
+      if (event.key === ACTIVITY_KEY) checkIdle();
     });
 
     const ROLE_OPTIONS = [
@@ -1496,6 +1546,8 @@
 
     async function doLogout(reason) {
       clearIdle();
+      localStorage.removeItem(ACTIVITY_KEY);
+      localStorage.removeItem(START_KEY);
       try {
         await api("/auth/logout", { method: "POST", json: { reason: reason && String(reason).indexOf("inactivity") >= 0 ? "idle" : "logout" } });
       } catch {

@@ -854,6 +854,27 @@
     sam.className = "meta";
     sam.textContent = "SAM: " + data.sam_status;
     root.appendChild(sam);
+    const officials = document.createElement("p");
+    officials.className = "meta";
+    officials.textContent = data.officials || "";
+    root.appendChild(officials);
+    const twoStep = document.createElement("p");
+    twoStep.className = "meta";
+    twoStep.textContent = data.two_step || "";
+    root.appendChild(twoStep);
+    const glass = document.createElement("p");
+    glass.className = "meta";
+    glass.textContent = data.break_glass || "";
+    root.appendChild(glass);
+    const idleLabel = document.createElement("label");
+    idleLabel.textContent = "Sign out after minutes of inactivity";
+    const idleInput = document.createElement("input");
+    idleInput.type = "number";
+    idleInput.min = "5";
+    idleInput.max = "60";
+    idleInput.value = String(data.idle_minutes || 15);
+    idleLabel.appendChild(idleInput);
+    root.appendChild(idleLabel);
     root.appendChild(button("Save compliance settings", "primary", async function () {
       try {
         await ui().api("/compliance/settings", {
@@ -862,6 +883,7 @@
             monthly_screening_enabled: monthlyBox.checked,
             integrity_check_enabled: integrityBox.checked,
             drive_folder_id: folderInput.value.trim(),
+            idle_minutes: Number(idleInput.value),
           },
         });
         ui().setStatus($("settings-status"), "Compliance settings saved. Nothing ran.", "ok");
