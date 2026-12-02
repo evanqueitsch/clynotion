@@ -100,6 +100,17 @@ def supervisor_license(row: dict[str, Any], relationship: dict[str, Any]) -> str
     return str(relationship.get("outside_license_type") or "")
 
 
+def relationships_covering(row: dict[str, Any], subject_id: str, on: date) -> list[dict[str, Any]]:
+    """Every relationship whose dates include this day. Read only. Does not sort stored rows."""
+    found = []
+    for item in row.get("supervisor_relationships") or []:
+        if not isinstance(item, dict) or str(item.get("subject_id") or "") != subject_id:
+            continue
+        if _covers(str(item.get("started_on") or ""), str(item.get("ended_on") or ""), on):
+            found.append(public_relationship(row, item))
+    return found
+
+
 def billing_unblocked(row: dict[str, Any], subject_id: str, program: str, on: date) -> bool:
     """True only when a billing relationship and an explicit Approved record cover the date.
 
@@ -334,6 +345,7 @@ def public_relationship(row: dict[str, Any], item: dict[str, Any]) -> dict[str, 
         "subject_id": item.get("subject_id") or "",
         "supervisee": _name(row, str(item.get("subject_id") or "")),
         "supervisor_kind": kind,
+        "kind_label": "On staff" if kind == "staff" else "Outside",
         "supervisor_subject_id": item.get("supervisor_subject_id") or "",
         "supervisor": supervisor,
         "license_type": license_type,

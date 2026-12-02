@@ -206,7 +206,7 @@
     };
     const table = document.createElement("table");
     const head = document.createElement("tr");
-    ["Clinician", "License", "PROMISe specialty", "Group", "Location", "Payer", "Program", "Status", "Why", "Effective", "Due"].forEach((label) => {
+    ["Clinician", "License", "PROMISe specialty", "Group", "Location", "Payer", "Program", "Status", "Why", "Effective", "Due", "Supervisors"].forEach((label) => {
       const cell = document.createElement("th");
       cell.textContent = label;
       head.appendChild(cell);
@@ -216,7 +216,8 @@
       const row = document.createElement("tr");
       const status = words[item.status] || item.status || "";
       const program = item.program || "";
-      [item.clinician, item.license_type, item.promise_specialty, item.group_assignment, item.service_location, item.payer, program, status, item.reason || "", item.effective_on, item.due_on].forEach((value) => {
+      const supervisors = (item.supervised_by || []).join("; ");
+      [item.clinician, item.license_type, item.promise_specialty, item.group_assignment, item.service_location, item.payer, program, status, item.reason || "", item.effective_on, item.due_on, supervisors].forEach((value) => {
         const cell = document.createElement("td");
         cell.textContent = value || "";
         row.appendChild(cell);
