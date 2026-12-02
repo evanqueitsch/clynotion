@@ -121,16 +121,30 @@ def jwt_signing_secret() -> str:
     return _jwt_secret()
 
 
-def issue_token(user: User, *, ttl_sec: Optional[int] = None) -> str:
+def issue_token(
+    user: User,
+    *,
+    ttl_sec: Optional[int] = None,
+    iat: Optional[int] = None,
+    la: Optional[int] = None,
+) -> str:
     now = int(time.time())
-    ttl = _TOKEN_TTL_SEC if ttl_sec is None else ttl_sec
+    if ttl_sec is None:
+        issued = now if iat is None else int(iat)
+        last = now if la is None else int(la)
+        expires = issued + _TOKEN_TTL_SEC
+    else:
+        issued = now
+        last = now
+        expires = now + int(ttl_sec)
     payload = {
         "sub": user.user_id,
         "username": user.username,
         "practice_id": user.practice_id,
         "email": user.email,
-        "iat": now,
-        "exp": now + ttl,
+        "iat": issued,
+        "la": last,
+        "exp": expires,
     }
     return jwt.encode(payload, _jwt_secret(), algorithm=_ALGORITHM)
 
@@ -146,7 +160,7 @@ def user_from_google(*, sub: str, email: str, name: str) -> User:
     )
 
 
-def decode_token(token: str) -> User:
+def token_payload(token: str) -> dict:
     try:
         payload = jwt.decode(token, _jwt_secret(), algorithms=[_ALGORITHM])
     except jwt.ExpiredSignatureError as e:
@@ -159,6 +173,13 @@ def decode_token(token: str) -> User:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="invalid token",
         ) from e
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid token")
+    return payload
+
+
+def decode_token(token: str) -> User:
+    payload = token_payload(token)
     user_id = payload.get("sub")
     practice_id = payload.get("practice_id")
     username = payload.get("username", "")
@@ -195,13 +216,45 @@ def get_current_user(
     request: Request,
     creds: Annotated[Optional[HTTPAuthorizationCredentials], Depends(_security)],
 ) -> User:
+    from app.session_policy import WARN_SECONDS, rejection
+
     token = _token_from_request(request, creds)
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="missing bearer token",
         )
-    return decode_token(token)
+    payload = token_payload(token)
+    user = decode_token(token)
+    reason = rejection(payload, user.practice_id)
+    if reason == "idle":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="session expired")
+    if reason == "absolute":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="token expired")
+    from app.access.store import access_store
+
+    revoked = access_store.revoked_at(user.practice_id, user.email)
+    if revoked and int(payload.get("iat") or 0) <= revoked:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="access revoked")
+    from app.workspace_directory import account_block_reason
+
+    block = account_block_reason(user.practice_id, user.email)
+    if block:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This Workspace account is suspended or deleted.",
+        )
+    last = int(payload.get("la") or payload.get("iat") or 0)
+    if request.cookies.get(COOKIE_NAME) and int(time.time()) - last >= WARN_SECONDS:
+        response = Response()
+        # The real response is injected below when the route uses it. Cookie refresh
+        # is applied by the middleware helper when the request carried the session cookie.
+        request.state.refreshed_token = issue_token(
+            user,
+            iat=int(payload.get("iat") or 0),
+            la=int(time.time()),
+        )
+    return user
 
 
 def get_optional_user(

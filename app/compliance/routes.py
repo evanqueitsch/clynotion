@@ -46,6 +46,7 @@ class SettingsBody(BaseModel):
     monthly_screening_enabled: Optional[bool] = None
     integrity_check_enabled: Optional[bool] = None
     drive_folder_id: Optional[str] = None
+    idle_minutes: Optional[int] = None
 
 
 class ScreenBody(BaseModel):
@@ -134,6 +135,9 @@ def _settings_public(practice_id: str) -> dict[str, Any]:
         integrity_detail = (
             "Off. The daily check runs only after this is turned on. Verify log still runs when you press the button."
         )
+    from app.session_policy import idle_minutes
+    from app.workspace_directory import two_step_report
+
     if folder:
         drive_detail = "A daily copy is sent to the saved Shared Drive folder. Clear the folder id to turn the copy off."
     else:
@@ -147,6 +151,18 @@ def _settings_public(practice_id: str) -> dict[str, Any]:
         "monthly_detail": monthly_detail,
         "integrity_detail": integrity_detail,
         "drive_detail": drive_detail,
+        "idle_minutes": idle_minutes(practice_id),
+        "officials": (
+            "Compliance Officer, Privacy Official, and Security Official: "
+            "Evan (operations@heart4change.org). Compliance alerts stay in the app for that mailbox. "
+            "Scheduled jobs do not send email."
+        ),
+        "two_step": two_step_report(practice_id),
+        "break_glass": (
+            "Break-glass access is the owner mailbox operations@heart4change.org. "
+            "Role changes are written to the audit log. "
+            "A timed emergency grant for someone else is not built yet."
+        ),
     }
 
 
@@ -176,6 +192,13 @@ def put_settings(body: SettingsBody, user: CurrentUser) -> dict[str, Any]:
     updates = body.model_dump(exclude_none=True)
     if "drive_folder_id" in updates:
         updates["drive_folder_id"] = _folder_id(str(updates.get("drive_folder_id") or ""))
+    if "idle_minutes" in updates:
+        from app.session_policy import clamp_idle_minutes
+
+        try:
+            updates["idle_minutes"] = clamp_idle_minutes(updates.get("idle_minutes"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     updated = compliance_store.save_settings(user.practice_id, updates)
     note(
         user.practice_id,

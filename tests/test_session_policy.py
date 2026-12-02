@@ -1,0 +1,72 @@
+"""Session limits, Workspace refusal, and access revoke. Fake accounts only."""
+
+from __future__ import annotations
+
+import time
+
+from fastapi.testclient import TestClient
+
+from app.auth import User, issue_token
+from app.main import app
+
+client = TestClient(app)
+
+
+def _alice() -> dict[str, str]:
+    user = User("user-alice", "alice", "practice-a", "alice@example.com")
+    return {"Authorization": f"Bearer {issue_token(user)}"}
+
+
+def test_idle_token_is_refused_and_a_fresh_one_works() -> None:
+    user = User("user-alice", "alice", "practice-a", "alice@example.com")
+    stale = issue_token(user, la=int(time.time()) - 16 * 60)
+    refused = client.get("/auth/me", headers={"Authorization": f"Bearer {stale}"})
+    assert refused.status_code == 401
+    assert refused.json()["detail"] == "session expired"
+    ok = client.get("/auth/me", headers=_alice())
+    assert ok.status_code == 200
+    policy = client.get("/auth/session", headers=_alice())
+    assert policy.status_code == 200
+    assert policy.json()["idle_minutes"] == 15
+    assert policy.json()["warn_seconds"] == 60
+    assert policy.json()["absolute_seconds"] == 12 * 60 * 60
+
+
+def test_removed_role_revokes_the_current_token() -> None:
+    from app.access.store import access_store
+
+    email = "sample.person@example.com"
+    access_store.set_assignment("practice-a", email, "clinician", actor_email="alice@example.com")
+    user = User("user-sample", "Sample Person", "practice-a", email)
+    token = issue_token(user)
+    assert client.get("/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    access_store.set_assignment("practice-a", email, "", actor_email="alice@example.com")
+    refused = client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert refused.status_code == 401
+    assert refused.json()["detail"] == "access revoked"
+
+
+def test_suspended_workspace_account_is_refused(monkeypatch) -> None:
+    monkeypatch.setattr("app.workspace_directory.account_block_reason", lambda _practice, email: "suspended" if email == "alice@example.com" else "")
+    refused = client.get("/auth/me", headers=_alice())
+    assert refused.status_code == 401
+    assert "suspended" in refused.json()["detail"]
+
+
+def test_settings_name_the_coo_and_keep_idle_in_range() -> None:
+    seen = client.get("/compliance/settings", headers=_alice())
+    assert seen.status_code == 200, seen.text
+    body = seen.json()
+    assert "operations@heart4change.org" in body["officials"]
+    assert "Privacy Official" in body["officials"]
+    assert "do not send email" in body["officials"]
+    assert "Admin console" in body["two_step"] or "2-Step" in body["two_step"]
+    assert "audit log" in body["break_glass"]
+    bad = client.put("/compliance/settings", headers=_alice(), json={"idle_minutes": 1})
+    assert bad.status_code == 400
+    saved = client.put("/compliance/settings", headers=_alice(), json={"idle_minutes": 15})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["idle_minutes"] == 15
+    page = open("app/static/index.html", encoding="utf-8").read()
+    assert "clynotion.activity" in page
+    assert "about a minute" in page

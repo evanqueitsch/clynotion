@@ -170,6 +170,8 @@ class ComplianceStore:
                 settings["integrity_check_enabled"] = bool(updates["integrity_check_enabled"])
             if "drive_folder_id" in updates:
                 settings["drive_folder_id"] = str(updates.get("drive_folder_id") or "").strip()
+            if "idle_minutes" in updates and updates.get("idle_minutes") is not None:
+                settings["idle_minutes"] = int(updates["idle_minutes"])
             for key in ("last_monthly_key", "last_integrity_day", "last_drive_day"):
                 if key in updates:
                     settings[key] = str(updates.get(key) or "")
