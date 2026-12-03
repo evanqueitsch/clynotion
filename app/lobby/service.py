@@ -182,7 +182,18 @@ def advance(practice_id: str, *, now: Optional[datetime] = None) -> None:
                 closed = sent + MISS_AFTER
                 current["status"] = "missed"
                 current["closed_at"] = _iso(closed)
-                _audit(practice_id, "lobby_alert_missed", session["id"], {"client_id": session.get("client_id") or "unmatched", "n": len(alerts)})
+                current["missed_at"] = current["closed_at"]
+                _audit(
+                    practice_id,
+                    "lobby_alert_missed",
+                    session["id"],
+                    {
+                        "client_id": session.get("client_id") or "unmatched",
+                        "n": len(alerts),
+                        "sent_at": current.get("sent_at") or "",
+                        "missed_at": current["missed_at"],
+                    },
+                )
                 nxt = _new_alert(_iso(closed))
                 alerts.append(nxt)
                 session["alerts"] = alerts
@@ -206,7 +217,7 @@ def tick(moment: Optional[datetime] = None) -> None:
         advance(practice_id, now=moment)
 
 
-def visible_alerts(practice_id: str, user: User, *, now: Optional[datetime] = None) -> list[dict[str, str]]:
+def visible_alerts(practice_id: str, user: User, *, now: Optional[datetime] = None) -> list[dict[str, Any]]:
     advance(practice_id, now=now)
     mine = _clinician_for_user(practice_id, user)
     admin = _is_admin(user)
@@ -230,13 +241,21 @@ def visible_alerts(practice_id: str, user: User, *, now: Optional[datetime] = No
             if session.get("clinician_id") != mine:
                 continue
             text = f"Your client {session.get('client_id')} has checked in"
+        missed = [item for item in alerts if item.get("status") == "missed"]
+        badge = ""
+        if missed:
+            count = len(missed)
+            badge = f"Missed {count} {'time' if count == 1 else 'times'}, sent again at {eastern_clock(current.get('sent_at') or '')}"
         found.append(
             {
                 "id": session["id"],
                 "alert_id": current["id"],
                 "text": text,
+                "kind": "front_desk" if session.get("unmatched") else "session",
                 "client_id": session.get("client_id") or "",
                 "sent_at": current.get("sent_at") or "",
+                "missed_count": len(missed),
+                "badge": badge,
             }
         )
     return found
@@ -265,6 +284,8 @@ def start_session(practice_id: str, user: User, session_id: str, *, now: Optiona
     if session is None:
         raise LookupError("session")
     _may_touch(practice_id, user, session)
+    if session.get("unmatched"):
+        raise RuntimeError("front desk only")
     if session.get("started_at") or session.get("status") == "in_progress":
         raise RuntimeError("already started")
     if session.get("status") not in {"alerting", "checked_in", "needs_review"}:
@@ -278,7 +299,7 @@ def start_session(practice_id: str, user: User, session_id: str, *, now: Optiona
             alert["closed_at"] = _iso(moment)
     lobby_store.save_sessions(practice_id, sessions)
     _audit(practice_id, "lobby_session_started", session["id"], {"client_id": session.get("client_id") or "unmatched"})
-    return _public_session(session)
+    return _public_session(session, practice_id)
 
 
 def start_later(practice_id: str, user: User, session_id: str, *, now: Optional[datetime] = None) -> dict[str, Any]:
@@ -296,7 +317,35 @@ def start_later(practice_id: str, user: User, session_id: str, *, now: Optional[
             alert["closed_at"] = _iso(moment)
     lobby_store.save_sessions(practice_id, sessions)
     _audit(practice_id, "lobby_alert_later", session["id"], {"client_id": session.get("client_id") or "unmatched"})
-    return _public_session(session)
+    return _public_session(session, practice_id)
+
+
+def acknowledge(practice_id: str, user: User, session_id: str, *, now: Optional[datetime] = None) -> dict[str, Any]:
+    """Front-desk check-ins are acknowledged. They do not start a timer."""
+    moment = _now(now)
+    sessions, session = _session(practice_id, session_id)
+    if session is None:
+        raise LookupError("session")
+    _may_touch(practice_id, user, session)
+    if not session.get("unmatched"):
+        raise RuntimeError("not a front desk check-in")
+    if session.get("status") != "alerting":
+        raise RuntimeError("already acknowledged")
+    session["status"] = "acknowledged"
+    session["acknowledged_at"] = _iso(moment)
+    session["acknowledged_by"] = (user.email or user.username or "")[:180]
+    for alert in session.get("alerts") or []:
+        if alert.get("status") == "open":
+            alert["status"] = "acknowledged"
+            alert["closed_at"] = _iso(moment)
+    lobby_store.save_sessions(practice_id, sessions)
+    _audit(
+        practice_id,
+        "lobby_alert_acknowledged",
+        session["id"],
+        {"client_id": "unmatched", "by": session["acknowledged_by"], "at": session["acknowledged_at"]},
+    )
+    return _public_session(session, practice_id)
 
 
 def end_session(practice_id: str, user: User, session_id: str, *, now: Optional[datetime] = None) -> dict[str, Any]:
@@ -319,7 +368,7 @@ def end_session(practice_id: str, user: User, session_id: str, *, now: Optional[
         session["id"],
         {"client_id": session.get("client_id") or "unmatched", "seconds": _duration(session)},
     )
-    return _public_session(session)
+    return _public_session(session, practice_id)
 
 
 def correct_session(
@@ -364,7 +413,7 @@ def correct_session(
         session["id"],
         {"field": field, "original": original or "", "value": corrected, "client_id": session.get("client_id") or "unmatched"},
     )
-    return _public_session(session)
+    return _public_session(session, practice_id)
 
 
 def _duration(session: dict[str, Any]) -> int:
@@ -375,24 +424,57 @@ def _duration(session: dict[str, Any]) -> int:
     return max(0, int((end - start).total_seconds()))
 
 
-def _public_session(session: dict[str, Any]) -> dict[str, Any]:
+def _staff_label(practice_id: str, clinician_id: str) -> tuple[str, str]:
+    for person in _clinicians(practice_id):
+        if person.clinician_id == clinician_id:
+            return (person.display_name or "").strip(), (person.email or "").strip()
+    return "", ""
+
+
+def alert_log_text(alerts: list[dict[str, Any]]) -> str:
+    """One clause per send, miss, and acceptance. A miss uses the time it was marked missed."""
+    parts: list[str] = []
+    for item in alerts or []:
+        sent = eastern_clock(item.get("sent_at") or "")
+        closed = eastern_clock(item.get("missed_at") or item.get("closed_at") or "")
+        status = item.get("status") or ""
+        if sent:
+            parts.append(f"sent {sent}")
+        if status == "missed" and closed:
+            parts.append(f"missed {closed}")
+        elif status in {"started", "later", "acknowledged"} and closed:
+            parts.append(f"accepted {closed}")
+    return "; ".join(parts)
+
+
+def _public_session(session: dict[str, Any], practice_id: str = "") -> dict[str, Any]:
+    name, email = _staff_label(practice_id, session.get("clinician_id") or "")
     return {
         "id": session.get("id") or "",
         "client_id": session.get("client_id") or "",
         "unmatched": bool(session.get("unmatched")),
         "clinician_id": session.get("clinician_id") or "",
+        "clinician_name": name,
+        "clinician_email": email,
         "ma": bool(session.get("ma")),
         "device_id": session.get("device_id") or "",
         "checked_in_at": session.get("checked_in_at") or "",
         "checked_in_display": eastern_clock(session.get("checked_in_at") or ""),
         "started_at": session.get("started_at") or "",
+        "original_start_display": eastern_clock(session.get("started_at") or ""),
         "started_display": eastern_clock(session.get("effective_start") or session.get("started_at") or ""),
         "ended_at": session.get("ended_at") or "",
+        "original_end_display": eastern_clock(session.get("ended_at") or ""),
         "ended_display": eastern_clock(session.get("effective_end") or session.get("ended_at") or ""),
         "duration_seconds": _duration(session),
         "status": session.get("status") or "",
+        "acknowledged_at": session.get("acknowledged_at") or "",
+        "acknowledged_by": session.get("acknowledged_by") or "",
+        "acknowledged_display": eastern_clock(session.get("acknowledged_at") or ""),
         "alerts": list(session.get("alerts") or []),
+        "alert_log": alert_log_text(session.get("alerts") or []),
         "corrections": list(session.get("corrections") or []),
+        "corrected": bool(session.get("corrections")),
     }
 
 
@@ -441,5 +523,5 @@ def list_sessions(
             continue
         if end and checked > end:
             continue
-        rows.append(_public_session(session))
+        rows.append(_public_session(session, practice_id))
     return rows

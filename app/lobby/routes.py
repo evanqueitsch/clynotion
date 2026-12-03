@@ -19,6 +19,8 @@ from app.lobby.normalize import normalize_name
 from app.lobby.service import (
     THANKS,
     _clinician_for_user,
+    acknowledge,
+    alert_log_text,
     check_in,
     correct_session,
     eastern_clock,
@@ -312,6 +314,15 @@ def _require_device(request: Request) -> tuple[str, dict[str, Any]]:
     return found
 
 
+@router.get("/kiosk/heartbeat")
+def kiosk_heartbeat(request: Request) -> dict[str, bool]:
+    token = request.cookies.get(DEVICE_COOKIE) or ""
+    found = lobby_store.device_for_token(token) if token else None
+    if found is None:
+        raise HTTPException(status_code=401, detail="This iPad is not paired. Ask an admin.")
+    return {"paired": True}
+
+
 @router.post("/kiosk/check-in")
 def kiosk_check_in(body: CheckInBody, request: Request) -> dict[str, str]:
     practice_id, device = _require_device(request)
@@ -335,6 +346,11 @@ def _call(fn):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="That time is not valid.") from exc
+
+
+@router.post("/lobby/sessions/{session_id}/ack")
+def post_ack(user: CurrentUser, session_id: str) -> dict[str, Any]:
+    return _call(lambda: acknowledge(user.practice_id, user, session_id))
 
 
 @router.post("/lobby/sessions/{session_id}/start")
@@ -446,21 +462,58 @@ def get_audit_csv(
     )
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(["session_id", "client_id", "clinician_id", "ma", "device_id", "checked_in", "started", "ended", "duration_seconds", "status", "alerts"])
+    writer.writerow([
+        "session_id",
+        "client_id",
+        "clinician_id",
+        "clinician_name",
+        "clinician_email",
+        "ma",
+        "device_id",
+        "checked_in",
+        "original_start",
+        "corrected_start",
+        "original_end",
+        "corrected_end",
+        "correction_reason",
+        "corrected_by",
+        "corrected_at",
+        "duration_seconds",
+        "status",
+        "alerts",
+    ])
     for row in rows:
-        alerts = ";".join(f"{item.get('status')} {eastern_clock(item.get('sent_at') or '')}" for item in row.get("alerts") or [])
+        reasons, actors, whens = [], [], []
+        corrected_start = ""
+        corrected_end = ""
+        for item in row.get("corrections") or []:
+            reasons.append(item.get("reason") or "")
+            actors.append(item.get("actor") or "")
+            whens.append(eastern_clock(item.get("at") or ""))
+            shown = eastern_clock(item.get("value") or "")
+            if item.get("field") == "start":
+                corrected_start = shown
+            elif item.get("field") == "end":
+                corrected_end = shown
         writer.writerow([
             row["id"],
             row["client_id"],
             row["clinician_id"],
+            row.get("clinician_name") or "",
+            row.get("clinician_email") or "",
             "yes" if row["ma"] else "no",
             row["device_id"],
             row["checked_in_display"],
-            row["started_display"],
-            row["ended_display"],
+            row.get("original_start_display") or "",
+            corrected_start,
+            row.get("original_end_display") or "",
+            corrected_end,
+            " | ".join(reasons),
+            " | ".join(actors),
+            " | ".join(whens),
             row["duration_seconds"],
             row["status"],
-            alerts,
+            row.get("alert_log") or alert_log_text(row.get("alerts") or []),
         ])
     return Response(
         content=buffer.getvalue(),

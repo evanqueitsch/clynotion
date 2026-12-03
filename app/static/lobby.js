@@ -2,7 +2,7 @@
   const ui = () => window.clynotion;
   const $ = (id) => document.getElementById(id);
   let pollTimer = 0;
-  let lastAlert = "";
+  let seenAlerts = {};
   let audioCtx = null;
 
   function beep() {
@@ -24,27 +24,68 @@
     try { new Notification("Clynotion", {body: text}); } catch (error) { /* ignore */ }
   }
 
-  function showAlert(alert) {
+  function showAlerts(alerts) {
     const box = $("lobby-alert");
-    const text = $("lobby-alert-text");
-    if (!box || !text) return;
-    text.textContent = alert.text;
+    const list = $("lobby-alert-list");
+    if (!box || !list) return;
+    list.innerHTML = "";
+    alerts.forEach(function (alert) {
+      const key = (alert.alert_id || alert.id) + ":" + (alert.missed_count || 0);
+      if (!seenAlerts[key]) {
+        seenAlerts[key] = true;
+        beep();
+        notify(alert.badge ? alert.text + ". " + alert.badge : alert.text);
+      }
+      const row = document.createElement("div");
+      row.className = "lobby-alert-row";
+      const text = document.createElement("p");
+      text.textContent = alert.text;
+      row.appendChild(text);
+      if (alert.badge) {
+        const badge = document.createElement("p");
+        badge.className = "lobby-alert-badge";
+        badge.textContent = alert.badge;
+        row.appendChild(badge);
+      }
+      if (alert.kind === "front_desk") {
+        const got = document.createElement("button");
+        got.type = "button";
+        got.textContent = "Got it";
+        got.addEventListener("click", function () { ack(alert.id); });
+        const helped = document.createElement("button");
+        helped.type = "button";
+        helped.className = "ghost";
+        helped.textContent = "Helped at front desk";
+        helped.addEventListener("click", function () { ack(alert.id); });
+        row.appendChild(got);
+        row.appendChild(helped);
+      } else {
+        const start = document.createElement("button");
+        start.type = "button";
+        start.className = "primary";
+        start.textContent = "Start session";
+        start.addEventListener("click", function () { act(alert.id, "/start"); });
+        const later = document.createElement("button");
+        later.type = "button";
+        later.className = "ghost";
+        later.textContent = "Start later";
+        later.addEventListener("click", function () { act(alert.id, "/later"); });
+        row.appendChild(start);
+        row.appendChild(later);
+      }
+      list.appendChild(row);
+    });
     box.classList.remove("hidden");
     box.setAttribute("aria-hidden", "false");
-    box.dataset.session = alert.id;
-    if (alert.id !== lastAlert) {
-      lastAlert = alert.id;
-      beep();
-      notify(alert.text);
-    }
   }
 
   function hideAlert() {
     const box = $("lobby-alert");
+    const list = $("lobby-alert-list");
+    if (list) list.innerHTML = "";
     if (!box) return;
     box.classList.add("hidden");
     box.setAttribute("aria-hidden", "true");
-    lastAlert = "";
   }
 
   async function poll() {
@@ -52,7 +93,7 @@
     try {
       const data = await ui().api("/lobby/poll");
       const alerts = (data && data.alerts) || [];
-      if (alerts.length) showAlert(alerts[0]);
+      if (alerts.length) showAlerts(alerts);
       else hideAlert();
     } catch (error) {
       if (error.status === 401) window.clearInterval(pollTimer);
@@ -74,21 +115,34 @@
     pollTimer = window.setInterval(poll, 15000);
   }
 
-  async function act(path) {
-    const box = $("lobby-alert");
-    const id = box && box.dataset.session;
+  async function act(id, path) {
     if (!id) return;
     await ui().api("/lobby/sessions/" + id + path, {method: "POST"});
-    hideAlert();
+    poll();
     if (path === "/later") window.location.hash = "#lobby";
+  }
+
+  async function ack(id) {
+    if (!id) return;
+    await ui().api("/lobby/sessions/" + id + "/ack", {method: "POST"});
+    poll();
   }
 
   function renderSettings() {
     const root = $("settings-lobby");
     if (!root || !ui()) return;
     root.innerHTML = "";
+    const hash = window.location.hash || "";
+    if (hash === "#settings-lobby" || hash.indexOf("section=lobby") >= 0) {
+      window.setTimeout(function () { root.scrollIntoView({block: "start"}); }, 0);
+    }
     const title = document.createElement("h3");
     title.textContent = "Lobby check-in";
+    title.style.cursor = "pointer";
+    title.title = "Link to this section";
+    title.addEventListener("click", function () {
+      if ((window.location.hash || "") !== "#settings-lobby") window.location.hash = "#settings-lobby";
+    });
     root.appendChild(title);
     const help = document.createElement("p");
     help.className = "meta";
@@ -246,6 +300,8 @@
         method: "POST",
         json: {field: field.value, value: new Date(value.value).toISOString(), reason: reason.value.trim()},
       });
+      const status = $("lobby-status") || $("lobby-audit-status");
+      if (status) status.textContent = "Saved. The original time is still on the record.";
       refresh();
     });
     wrap.appendChild(field);
@@ -257,9 +313,19 @@
 
   function sessionLine(row) {
     const block = document.createElement("p");
-    const bits = [row.client_id || "Unmatched", row.status, row.ma ? "MA" : ""].filter(Boolean);
-    block.textContent = bits.join(" · ") + " checked in " + (row.checked_in_display || "");
-    if (row.status === "checked_in" || row.status === "needs_review") {
+    const who = row.clinician_name || row.clinician_email || "";
+    const bits = [row.client_id || "Unmatched", who, row.status, row.ma ? "MA" : ""].filter(Boolean);
+    let text = bits.join(" · ") + " checked in " + (row.checked_in_display || "");
+    if (row.original_start_display) text += " · start " + row.original_start_display;
+    if (row.original_end_display) text += " · end " + row.original_end_display;
+    if (row.ended_at) {
+      const seconds = Number(row.duration_seconds) || 0;
+      text += " · " + Math.floor(seconds / 60) + "m " + (seconds % 60) + "s";
+    }
+    if (row.corrected) text += " · Corrected";
+    if (row.status === "acknowledged") text += " · acknowledged " + (row.acknowledged_display || "") + (row.acknowledged_by ? " by " + row.acknowledged_by : "");
+    block.textContent = text;
+    if (!row.unmatched && (row.status === "checked_in" || row.status === "needs_review")) {
       const start = document.createElement("button");
       start.type = "button";
       start.textContent = "Start";
@@ -270,7 +336,7 @@
       block.appendChild(start);
     }
     block.appendChild(correctionForm(row, openMine));
-    if (row.status === "in_progress" || (row.status === "needs_review" && row.started_at)) {
+    if (!row.unmatched && (row.status === "in_progress" || (row.status === "needs_review" && row.started_at))) {
       const end = document.createElement("button");
       end.type = "button";
       end.textContent = "End session";
@@ -373,7 +439,17 @@
       }
       (data.sessions || []).forEach(function (row) {
         const line = document.createElement("p");
-        line.textContent = [row.client_id || "Unmatched", row.clinician_id, row.ma ? "MA" : "", row.status, row.checked_in_display, row.started_display, row.ended_display].filter(Boolean).join(" · ");
+        const who = row.clinician_name || row.clinician_email || "";
+        const bits = [row.client_id || "Unmatched", who, row.ma ? "MA" : "", row.status, row.checked_in_display];
+        if (row.original_start_display) bits.push("original start " + row.original_start_display);
+        if (row.started_display && row.started_display !== row.original_start_display) bits.push("corrected start " + row.started_display);
+        if (row.original_end_display) bits.push("original end " + row.original_end_display);
+        if (row.ended_display && row.ended_display !== row.original_end_display) bits.push("corrected end " + row.ended_display);
+        (row.corrections || []).forEach(function (item) {
+          bits.push(item.reason || "");
+          bits.push(item.actor || "");
+        });
+        line.textContent = bits.filter(Boolean).join(" · ");
         line.appendChild(correctionForm(row, function () { load(false); }));
         table.appendChild(line);
       });
@@ -387,10 +463,6 @@
     load().catch(function (error) { integrity.textContent = error.message; });
   }
 
-  const start = $("lobby-start");
-  if (start) start.addEventListener("click", function () { act("/start").catch(function () {}); });
-  const later = $("lobby-later");
-  if (later) later.addEventListener("click", function () { act("/later").catch(function () {}); });
   const mine = $("btn-top-lobby");
   if (mine) mine.addEventListener("click", function () { openMine(); });
   const home = $("btn-lobby-home");

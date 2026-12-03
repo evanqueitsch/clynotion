@@ -373,8 +373,13 @@
     });
   }
 
+  function onSettingsHash() {
+    const hash = window.location.hash || "";
+    return hash === "#settings" || hash === "#settings-lobby" || hash.indexOf("#settings?") === 0;
+  }
+
   async function openSettings() {
-    if ((window.location.hash || "") !== "#settings") {
+    if (!onSettingsHash()) {
       window.location.hash = "#settings";
       return;
     }
@@ -480,7 +485,7 @@
   if (settingsHome) settingsHome.addEventListener("click", () => { window.location.hash = ""; });
   const settingsButton = $("btn-top-settings");
   if (settingsButton) settingsButton.addEventListener("click", () => {
-    if ((window.location.hash || "") !== "#settings") {
+    if (!onSettingsHash()) {
       window.location.hash = "#settings";
       return;
     }

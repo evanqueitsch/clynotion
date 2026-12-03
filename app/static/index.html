@@ -288,6 +288,9 @@
     }
     #lobby-alert p { margin: 0 0 0.7rem; font-weight: 600; }
     #lobby-alert button { margin-right: 0.4rem; }
+    .lobby-alert-row { padding: 0.35rem 0 0.7rem; border-top: 1px solid #b7d7cb; }
+    .lobby-alert-row:first-child { border-top: 0; }
+    .lobby-alert-badge { font-weight: 500; }
     .check-row { display: flex; gap: 0.55rem; align-items: flex-start; margin: 0.35rem 0; }
     .check-row input { width: auto; margin: 0.15rem 0 0; }
     .time-links { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0.35rem 0 0.85rem; }
@@ -1348,19 +1351,17 @@
     <p id="idle-warning-text">You will be signed out in about a minute unless you continue.</p>
     <button id="idle-stay" type="button">Stay signed in</button>
   </div>
-  <div id="lobby-alert" class="hidden" role="alertdialog" aria-live="assertive" aria-labelledby="lobby-alert-text" aria-hidden="true">
-    <p id="lobby-alert-text"></p>
-    <button id="lobby-start" type="button" class="primary">Start session</button>
-    <button id="lobby-later" type="button" class="ghost">Start later</button>
+  <div id="lobby-alert" class="hidden" role="alertdialog" aria-live="assertive" aria-labelledby="lobby-alert-list" aria-hidden="true">
+    <div id="lobby-alert-list"></div>
   </div>
-  <script src="/static/credentialing.js?v=0.30.32"></script>
-  <script src="/static/supervision.js?v=0.30.32"></script>
-  <script src="/static/billing.js?v=0.30.32"></script>
+  <script src="/static/credentialing.js?v=0.30.33"></script>
+  <script src="/static/supervision.js?v=0.30.33"></script>
+  <script src="/static/billing.js?v=0.30.33"></script>
   <script src="/static/employee.js?v=0.24.4"></script>
-  <script src="/static/denials.js?v=0.30.32"></script>
+  <script src="/static/denials.js?v=0.30.33"></script>
   <script src="/static/hiring.js?v=0.30.4"></script>
-  <script src="/static/compliance.js?v=0.30.32"></script>
-  <script src="/static/lobby.js?v=0.30.32"></script>
+  <script src="/static/compliance.js?v=0.30.33"></script>
+  <script src="/static/lobby.js?v=0.30.33"></script>
   <script>
     const state = {
       token: null,
@@ -2653,11 +2654,13 @@
         const wantCredentialing = hash === "#credentialing" || hash.indexOf("#credentialing?") === 0;
         const wantBilling = hash === "#billing";
         const wantDenials = hash === "#denials";
-        const wantSettings = hash === "#settings";
+        const timeRoute = hashRoute();
+        const wantSettings = timeRoute.path === "settings" || timeRoute.path === "settings-lobby";
+        const wantLobby = timeRoute.path === "lobby";
+        const wantLobbyAudit = timeRoute.path === "lobby-audit";
         const wantEmployee = hash === "#employee";
         const wantEmployees = hash === "#employees";
         const wantHiring = hash === "#hiring";
-        const timeRoute = hashRoute();
         if (timeRoute.path === "time-admin" && timeRoute.params.get("v") && $("time-admin-version")) {
           $("time-admin-version").value = timeRoute.params.get("v");
         }
@@ -2700,6 +2703,10 @@
           await openDenials();
         } else if (wantSettings) {
           await openSettings();
+        } else if (wantLobby) {
+          if (window.clyLobby) await window.clyLobby.openMine();
+        } else if (wantLobbyAudit) {
+          if (window.clyLobby) await window.clyLobby.openAudit();
         } else if (wantEmployee) {
           await openEmployee();
         } else if (wantEmployees) {
@@ -4542,7 +4549,7 @@
       else if (route.path === "credentialing") openCredentialing();
       else if (route.path === "billing") openBilling();
       else if (route.path === "denials") openDenials();
-      else if (route.path === "settings") openSettings();
+      else if (route.path === "settings" || route.path === "settings-lobby") openSettings();
       else if (route.path === "employee") openEmployee();
       else if (route.path === "employees") openEmployees();
       else if (route.path === "screening") openScreening();
