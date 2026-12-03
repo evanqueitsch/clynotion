@@ -176,12 +176,38 @@ def _backup_line(practice_id: str) -> str:
             "Off-server backup: Not configured. Encrypted files stay on the server until a "
             "US backup bucket is connected. No key file is used. Scheduled jobs do not send email."
         )
+    if item["backup"] in {"", "configured", "not_run"} and not item["backup_at"]:
+        return (
+            "Off-server backup: Configured. No copy has run yet. "
+            "The daily copy runs after 7:00 AM Eastern. Run backup now copies the encrypted files once. "
+            "No key file is used. Scheduled jobs do not send email."
+        )
     when = item["backup_at"] or "not yet"
     restore = item["restore_at"] or "not yet"
     return (
         f"Off-server backup: {item['backup']} at {when}. "
         f"Last restore test: {item['restore_test']} at {restore}. No email is sent."
     )
+
+
+@router.post("/compliance/backup")
+def post_backup(user: CurrentUser) -> dict[str, Any]:
+    """Admin only. Copies encrypted files to a new object name. Does not send mail."""
+    _admin(user)
+    from app.backups import run_backup
+
+    result = run_backup(user.practice_id)
+    if result["status"] == "not_configured":
+        raise HTTPException(
+            status_code=400,
+            detail="Backup storage is not set up yet. Nothing was copied and no email was sent.",
+        )
+    if result["status"] != "ok":
+        raise HTTPException(
+            status_code=502,
+            detail="Backup copy did not finish. Nothing on this server was changed and no email was sent.",
+        )
+    return result
 
 
 @router.post("/compliance/restore-test")

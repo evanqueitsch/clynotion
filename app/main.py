@@ -399,7 +399,7 @@ def _backup_health() -> dict[str, str]:
         practices = list(compliance_store.practices())
     except Exception:
         practices = []
-    backup = "not_configured" if not bucket_name() else "not_run"
+    backup = "not_configured" if not bucket_name() else "configured"
     restore = "not_run"
     for practice_id in practices:
         try:

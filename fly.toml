@@ -6,6 +6,13 @@ primary_region = 'iad'
 
 [build]
 
+[env]
+  ATTUNE_BACKUP_BUCKET = "h4c-clynotion-backups"
+  ATTUNE_BACKUP_OIDC_AUDIENCE = "https://fly.io/evan-queitsch"
+  ATTUNE_BACKUP_WIF_AUDIENCE = "//iam.googleapis.com/projects/610340555869/locations/global/workloadIdentityPools/fly-io/providers/fly-clynotion"
+  ATTUNE_BACKUP_TOKEN_URL = "https://sts.googleapis.com/v1/token"
+  ATTUNE_BACKUP_IMPERSONATION_URL = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/clynotion-backup@attune-clynotion.iam.gserviceaccount.com:generateAccessToken"
+
 [http_service]
   internal_port = 8080
   force_https = true

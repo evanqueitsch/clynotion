@@ -904,6 +904,22 @@
     backup.className = "meta";
     backup.textContent = data.backup_status || "";
     root.appendChild(backup);
+    const backupResult = document.createElement("p");
+    backupResult.className = "status";
+    const backupButton = button("Run backup now", "ghost", async function () {
+      backupResult.textContent = "Running…";
+      backupResult.className = "status";
+      try {
+        await ui().api("/compliance/backup", { method: "POST" });
+        backupResult.className = "status";
+        backupResult.textContent = "Backup copied. No email was sent.";
+      } catch (error) {
+        backupResult.className = "status error";
+        backupResult.textContent = error.message || "Backup did not run.";
+      }
+    });
+    root.appendChild(backupButton);
+    root.appendChild(backupResult);
     const restoreResult = document.createElement("p");
     restoreResult.className = "status";
     const restoreButton = button("Run restore test", "ghost", async function () {

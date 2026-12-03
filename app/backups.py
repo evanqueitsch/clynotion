@@ -1,22 +1,44 @@
-"""Copy encrypted files off the server. Reads only. Never decrypts and never writes the source.
+"""Copy encrypted files off the server. Reads only. Never decrypts for upload and never writes the source.
 
-The daily copy runs only after a bucket name is set. Until then nothing is uploaded
-and nothing on disk is changed. Scheduled work does not send email.
+The daily copy runs only after a bucket name is set. Each upload uses a new object
+name. Nothing is deleted or overwritten. Scheduled work does not send email.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import tempfile
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 EASTERN = ZoneInfo("America/New_York")
 ENV_BUCKET = "ATTUNE_BACKUP_BUCKET"
 ENV_DATA = "ATTUNE_DATA_DIR"
+ENV_OIDC_AUDIENCE = "ATTUNE_BACKUP_OIDC_AUDIENCE"
+ENV_WIF_AUDIENCE = "ATTUNE_BACKUP_WIF_AUDIENCE"
+ENV_TOKEN_URL = "ATTUNE_BACKUP_TOKEN_URL"
+ENV_IMPERSONATION_URL = "ATTUNE_BACKUP_IMPERSONATION_URL"
+# Not secrets. The Fly machine exchanges its OIDC token for a short-lived
+# token of the backup service account. That account cannot delete or overwrite.
+DEFAULT_OIDC_AUDIENCE = "https://fly.io/evan-queitsch"
+DEFAULT_WIF_AUDIENCE = (
+    "//iam.googleapis.com/projects/610340555869/locations/global/"
+    "workloadIdentityPools/fly-io/providers/fly-clynotion"
+)
+DEFAULT_TOKEN_URL = "https://sts.googleapis.com/v1/token"
+DEFAULT_IMPERSONATION_URL = (
+    "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
+    "clynotion-backup@attune-clynotion.iam.gserviceaccount.com:generateAccessToken"
+)
+FLY_API_SOCKET = "/.fly/api"
+GCS_SCOPE = "https://www.googleapis.com/auth/devstorage.read_write"
+_SUBJECT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"
 
 
 def data_dir() -> Path:
@@ -25,6 +47,10 @@ def data_dir() -> Path:
 
 def bucket_name() -> str:
     return os.environ.get(ENV_BUCKET, "").strip()
+
+
+def _config(name: str, default: str) -> str:
+    return os.environ.get(name, default).strip() or default
 
 
 def snapshot(root: Path) -> list[dict[str, Any]]:
@@ -92,7 +118,7 @@ def backup_status(practice_id: str) -> dict[str, str]:
     settings = compliance_store.settings(practice_id)
     configured = bool(bucket_name())
     return {
-        "backup": str(settings.get("last_backup_status") or ("not_configured" if not configured else "not_run")),
+        "backup": str(settings.get("last_backup_status") or ("not_configured" if not configured else "configured")),
         "backup_at": str(settings.get("last_backup_at") or ""),
         "restore_test": str(settings.get("last_restore_status") or "not_run"),
         "restore_at": str(settings.get("last_restore_at") or ""),
@@ -170,7 +196,7 @@ def run_backup(practice_id: str, *, now: Optional[datetime] = None) -> dict[str,
 
 
 def run_restore_test(practice_id: str, *, now: Optional[datetime] = None) -> dict[str, Any]:
-    """Restore into a temporary folder, never into the live data directory."""
+    """Download the latest copy into a temporary folder. Never writes the live data directory."""
     from app.compliance.audit_chain import note_from_request
     from app.compliance.store import compliance_store
 
@@ -178,17 +204,17 @@ def run_restore_test(practice_id: str, *, now: Optional[datetime] = None) -> dic
     if not bucket_name():
         return {"status": "not_configured"}
     root = data_dir()
-    source = snapshot(root)
+    before = snapshot(root)
     try:
         with tempfile.TemporaryDirectory(prefix="clynotion-restore-") as folder:
-            staged = Path(folder) / "staged"
             restored = Path(folder) / "restored"
-            manifest = stage_copy(root, staged)
-            for item in manifest:
-                _copy_bytes(staged / item["name"], restored / item["name"])
-            result = verify_copy(manifest, restored)
+            _download_latest(bucket_name(), restored)
+            result = _verify_download(restored)
     except Exception:
-        result = {"files": len(source), "matched": 0, "ok": False}
+        result = {"files": 0, "matched": 0, "ok": False, "decrypted": 0}
+    after = snapshot(root)
+    if before != after:
+        result = {"files": result["files"], "matched": 0, "ok": False, "decrypted": 0}
     status = "passed" if result["ok"] else "failed"
     compliance_store.save_settings(
         practice_id,
@@ -207,30 +233,198 @@ def run_restore_test(practice_id: str, *, now: Optional[datetime] = None) -> dic
     return {"status": status, "files": result["files"], "matched": result["matched"]}
 
 
+def _object_prefix(moment: datetime) -> str:
+    stamp = moment.strftime("%Y%m%dT%H%M%S%f")
+    return f"{stamp}-{uuid.uuid4().hex[:12]}"
+
+
 def _upload(bucket: str, folder: Path, manifest: list[dict[str, Any]]) -> None:
-    """Keyless upload. Raises when credentials or the bucket are not ready."""
+    """Create new objects only. A repeated call uses a new prefix and does not delete."""
+    token = _access_token()
+    prefix = _object_prefix(datetime.now(EASTERN))
+    for item in manifest:
+        _put_object(bucket, token, f"{prefix}/{item['name']}", (folder / item["name"]).read_bytes())
+    body = json.dumps({"files": manifest}, sort_keys=True).encode("utf-8")
+    _put_object(bucket, token, f"{prefix}/manifest.json", body)
+
+
+def _put_object(bucket: str, token: str, name: str, data: bytes) -> None:
+    response = _gcs_request(
+        "POST",
+        f"https://storage.googleapis.com/upload/storage/v1/b/{bucket}/o",
+        token=token,
+        params={"uploadType": "media", "name": name, "ifGenerationMatch": "0"},
+        content=data,
+        content_type="application/octet-stream",
+    )
+    if response.status_code not in {200, 201}:
+        raise RuntimeError("upload failed")
+
+
+def _download_latest(bucket: str, dest: Path) -> None:
+    token = _access_token()
+    items = _list_objects(bucket, token)
+    prefix = _latest_prefix(items)
+    if not prefix:
+        raise RuntimeError("no backup copy")
+    dest.mkdir(parents=True, exist_ok=True)
+    for item in items:
+        name = str(item.get("name") or "")
+        if not name.startswith(prefix + "/"):
+            continue
+        relative = name[len(prefix) + 1 :]
+        if not relative or relative.endswith("/"):
+            continue
+        quoted = quote(name, safe="")
+        response = _gcs_request(
+            "GET",
+            f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{quoted}",
+            token=token,
+            params={"alt": "media"},
+        )
+        if response.status_code != 200:
+            raise RuntimeError("download failed")
+        target = dest / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(response.content)
+
+
+def _list_objects(bucket: str, token: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    page = ""
+    while True:
+        params = {"maxResults": "1000"}
+        if page:
+            params["pageToken"] = page
+        response = _gcs_request(
+            "GET",
+            f"https://storage.googleapis.com/storage/v1/b/{bucket}/o",
+            token=token,
+            params=params,
+        )
+        if response.status_code == 404:
+            return []
+        if response.status_code != 200:
+            raise RuntimeError("backup list failed")
+        body = response.json()
+        items.extend(body.get("items") or [])
+        page = str(body.get("nextPageToken") or "")
+        if not page:
+            return items
+
+
+def _latest_prefix(items: list[dict[str, Any]]) -> str:
+    seen: dict[str, str] = {}
+    for item in items:
+        name = str(item.get("name") or "")
+        if "/" not in name:
+            continue
+        prefix = name.split("/", 1)[0]
+        updated = str(item.get("updated") or item.get("timeCreated") or "")
+        if prefix not in seen or updated > seen[prefix]:
+            seen[prefix] = updated
+    if not seen:
+        return ""
+    return max(seen, key=lambda key: (seen[key], key))
+
+
+def _verify_download(folder: Path) -> dict[str, Any]:
+    """Hash-check the downloaded ciphertext. Decrypt only in memory, then discard it."""
+    from app.crypto import decrypt_utf8
+
+    manifest_path = folder / "manifest.json"
+    if not manifest_path.is_file():
+        return {"files": 0, "matched": 0, "ok": False, "decrypted": 0}
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    files = list(payload.get("files") or [])
+    matched = 0
+    decrypted = 0
+    for item in files:
+        path = folder / str(item.get("name") or "")
+        if not path.is_file() or path.is_symlink():
+            continue
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest == item.get("sha256") and len(data) == int(item.get("size") or -1):
+            matched += 1
+        if path.name == "credentialing.enc":
+            decrypt_utf8(data)
+            decrypted += 1
+        del data
+    return {
+        "files": len(files),
+        "matched": matched,
+        "ok": bool(files) and matched == len(files),
+        "decrypted": decrypted,
+    }
+
+
+def _gcs_request(
+    method: str,
+    url: str,
+    *,
+    token: str,
+    params: Optional[dict[str, str]] = None,
+    content: Optional[bytes] = None,
+    content_type: Optional[str] = None,
+) -> Any:
+    import httpx
+
+    if method.upper() == "DELETE":
+        raise RuntimeError("backup storage cannot delete objects")
+    headers = {"Authorization": f"Bearer {token}"}
+    if content_type:
+        headers["Content-Type"] = content_type
+    with httpx.Client(timeout=120.0) as client:
+        return client.request(method, url, params=params, headers=headers, content=content)
+
+
+def _access_token() -> str:
+    """Exchange the Fly machine identity for a short-lived storage token. The token is not logged."""
     try:
-        import google.auth
+        from google.auth import identity_pool
         from google.auth.transport.requests import Request
     except Exception as exc:
         raise RuntimeError("keyless credentials are not available") from exc
-    import httpx
 
-    creds, _project = google.auth.default(scopes=["https://www.googleapis.com/auth/devstorage.read_write"])
+    class _FlySupplier(identity_pool.SubjectTokenSupplier):
+        def get_subject_token(self, context: Any, request: Any) -> str:
+            del context, request
+            return _fly_oidc_token(_config(ENV_OIDC_AUDIENCE, DEFAULT_OIDC_AUDIENCE))
+
+    creds = identity_pool.Credentials(
+        audience=_config(ENV_WIF_AUDIENCE, DEFAULT_WIF_AUDIENCE),
+        subject_token_type=_SUBJECT_TOKEN_TYPE,
+        token_url=_config(ENV_TOKEN_URL, DEFAULT_TOKEN_URL),
+        subject_token_supplier=_FlySupplier(),
+        service_account_impersonation_url=_config(ENV_IMPERSONATION_URL, DEFAULT_IMPERSONATION_URL),
+        scopes=[GCS_SCOPE],
+    )
     creds.refresh(Request())
     token = creds.token
     if not token:
         raise RuntimeError("keyless credentials are not available")
-    stamp = datetime.now(EASTERN).strftime("%Y%m%dT%H%M%SZ")
-    with httpx.Client(timeout=60.0) as client:
-        for item in manifest:
-            name = f"{stamp}/{item['name']}"
-            data = (folder / item["name"]).read_bytes()
-            response = client.post(
-                f"https://storage.googleapis.com/upload/storage/v1/b/{bucket}/o",
-                params={"uploadType": "media", "name": name},
-                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/octet-stream"},
-                content=data,
-            )
-            if response.status_code not in {200, 201}:
-                raise RuntimeError("upload failed")
+    return str(token)
+
+
+def _fly_oidc_token(audience: str) -> str:
+    import httpx
+
+    try:
+        transport = httpx.HTTPTransport(uds=FLY_API_SOCKET)
+        with httpx.Client(transport=transport, base_url="http://localhost", timeout=10.0) as client:
+            response = client.post("/v1/tokens/oidc", json={"aud": audience})
+    except Exception as exc:
+        raise RuntimeError("keyless credentials are not available") from exc
+    if response.status_code != 200:
+        raise RuntimeError("keyless credentials are not available")
+    text = response.text.strip().strip('"')
+    if text.startswith("{"):
+        try:
+            body = response.json()
+        except Exception as exc:
+            raise RuntimeError("keyless credentials are not available") from exc
+        text = str(body.get("token") or "").strip()
+    if not text or text.count(".") < 2:
+        raise RuntimeError("keyless credentials are not available")
+    return text
