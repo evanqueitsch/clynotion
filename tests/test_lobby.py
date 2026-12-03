@@ -248,10 +248,12 @@ def test_lobby_pages_are_wired() -> None:
     page = client.get("/")
     assert 'id="settings-lobby"' in page.text
     assert 'id="lobby-alert"' in page.text
-    assert "/static/lobby.js?v=0.30.33" in page.text
+    assert "/static/lobby.js?v=0.30.34" in page.text
     script = client.get("/static/lobby.js")
     assert "Lobby check-in" in script.text
     assert "Save correction" in script.text
+    assert "Corrected (was " in script.text
+    assert "function staffLabel" in script.text
     assert "missed_count" in script.text
     assert "badge" in script.text
     assert "Helped at front desk" in script.text
@@ -360,6 +362,12 @@ def test_ended_session_csv_shows_original_and_corrected_times() -> None:
     assert "Dana Okonkwo" in text
     assert original_end in text
     assert "clock was off" in text
+    assert "clinician_id" in text.splitlines()[0]
+    audit = client.get("/lobby/audit?client_id=TEST-0001", headers=_alice())
+    shown = audit.json()["sessions"][0]
+    assert "clinician_id" not in shown
+    assert shown["clinician_name"] == "Dana Okonkwo"
+    assert shown["ended_display"] != shown["original_end_display"]
     assert "alice@example.com" in text
     assert "Test Client" not in text
 
