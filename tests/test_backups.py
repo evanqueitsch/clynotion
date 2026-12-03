@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from urllib.parse import unquote
 
 import pytest
@@ -254,6 +256,63 @@ def test_status_lines_use_plain_eastern_time(monkeypatch: pytest.MonkeyPatch) ->
     assert "Last backup: failed (copy: source files changed during the copy) at Dec 3, 2026, 11:36 AM ET." in text
     assert "Last restore test: failed (No backup copy is in the bucket yet.) at Dec 3, 2026, 11:22 AM ET." in text
     assert text.count("\n") >= 2
+
+
+def test_latest_copy_is_the_newest_manifest_name() -> None:
+    from app.backups import _latest_prefix
+
+    chosen = _latest_prefix([
+        {"name": "20261203T114207670236-aaaa/manifest.json", "updated": "9"},
+        {"name": "20261203T114500000000-bbbb/credentialing.enc", "updated": "1"},
+        {"name": "20261203T114500000000-bbbb/manifest.json", "updated": "1"},
+        {"name": "20261203T114600000000-cccc/credentialing.enc", "updated": "8"},
+    ])
+    assert chosen == "20261203T114500000000-bbbb"
+
+
+def test_manifest_records_the_uploaded_bytes_and_mismatch_names_the_file(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ATTUNE_BACKUP_BUCKET", "h4c-clynotion-backups")
+    monkeypatch.setenv("ATTUNE_DATA_DIR", str(tmp_path))
+    payload = b"ciphertext-for-the-manifest"
+    (tmp_path / "credentialing.enc").write_bytes(encrypt_utf8('{"kind":"synthetic"}'))
+    (tmp_path / "notes.enc").write_bytes(payload)
+    stored: dict[str, bytes] = {}
+
+    def fake_gcs(method, url, *, token, params=None, content=None, content_type=None):
+        del token
+        assert (params or {}).get("ifGenerationMatch") == "0" or method == "GET"
+        assert content_type in {None, "application/octet-stream"}
+        if method == "POST":
+            stored[(params or {})["name"]] = bytes(content or b"")
+            return _Response(200, payload={})
+        if method == "GET" and url.endswith("/o"):
+            return _Response(200, payload={"items": [
+                {"name": name, "updated": name} for name in stored
+            ]})
+        if method == "GET" and "/o/" in url:
+            name = unquote(url.split("/o/", 1)[1])
+            body = stored[name]
+            if name.endswith("/notes.enc"):
+                body = b"not-the-uploaded-bytes"
+            return _Response(200, body=body)
+        raise AssertionError(method)
+
+    monkeypatch.setattr("app.backups._access_token", lambda: "not-a-real-token")
+    monkeypatch.setattr("app.backups._gcs_request", fake_gcs)
+    saved = run_backup("practice-a")
+    assert saved["status"] == "ok"
+    manifest_name = next(name for name in stored if name.endswith("/manifest.json"))
+    recorded = json.loads(stored[manifest_name].decode())["files"]
+    notes = next(item for item in recorded if item["name"] == "notes.enc")
+    assert notes["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert notes["size"] == len(payload)
+    refused = client.post("/compliance/restore-test", headers=_alice())
+    assert refused.status_code == 409
+    detail = refused.json()["detail"]
+    assert "notes.enc" in detail
+    assert f"expected {len(payload)} {notes['sha256'][:8]}" in detail
+    assert "actual" in detail
+    assert payload.decode() not in detail
 
 
 def test_google_auth_can_use_the_requests_transport() -> None:
