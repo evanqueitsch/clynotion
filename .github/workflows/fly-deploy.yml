@@ -74,7 +74,7 @@ jobs:
           python3 - <<'PY'
           import json, urllib.request
           body = json.load(urllib.request.urlopen("https://clynotion.com/health", timeout=20))
-          if body.get("version") != "0.30.28":
+          if body.get("version") != "0.30.29":
               raise SystemExit(f"public version is {body.get('version')}")
           if body.get("sam") != "configured":
               raise SystemExit(f"sam status is {body.get('sam')}")
@@ -86,3 +86,5 @@ jobs:
               raise SystemExit(f"unexpected integrity status {body.get('integrity')}")
           print("public version", body["version"], "sam", body["sam"], "integrity", body["integrity"])
           PY
+          # Read-only check of the stored copies, then one restore-test status write. No token text.
+          flyctl ssh console -a clynotion -C "/app/.venv/bin/python -c \"from app.backups import verify_recent_copies, run_restore_test; from app.google_oauth import default_practice_id; print('restore_copies', verify_recent_copies()); r=run_restore_test(default_practice_id()); print('restore_result', {k: r.get(k) for k in ('status','files','matched','detail')})\"" || echo "restore verification could not run"

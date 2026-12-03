@@ -336,7 +336,7 @@ def run_restore_test(practice_id: str, *, now: Optional[datetime] = None) -> dic
             if result["ok"]:
                 detail = "Checksums matched."
             else:
-                detail = "The downloaded copy did not match its checksums."
+                detail = str(result.get("detail") or "The downloaded copy did not match its checksums.")
     except BackupError as exc:
         result = {"files": 0, "matched": 0, "ok": False, "decrypted": 0}
         detail = exc.detail
@@ -372,17 +372,21 @@ def _object_prefix(moment: datetime) -> str:
 
 
 def _upload(bucket: str, folder: Path, manifest: list[dict[str, Any]]) -> dict[str, str]:
-    """Upload ciphertext first. The manifest is last, so a partial copy is not complete."""
+    """Upload ciphertext first. The manifest is the hash of those exact bytes, written last."""
     token = _access_token()
     prefix = _object_prefix(datetime.now(EASTERN))
     total = 0
+    recorded: list[dict[str, Any]] = []
     for item in manifest:
         data = (folder / item["name"]).read_bytes()
         total += len(data)
+        recorded.append(
+            {"name": item["name"], "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+        )
         _put_object(bucket, token, f"{prefix}/{item['name']}", data)
-    body = json.dumps({"files": manifest}, sort_keys=True).encode("utf-8")
+    body = json.dumps({"files": recorded}, sort_keys=True).encode("utf-8")
     _put_object(bucket, token, f"{prefix}/manifest.json", body)
-    return {"files": str(len(manifest)), "bytes": str(total), "prefix": prefix, "manifest": "present"}
+    return {"files": str(len(recorded)), "bytes": str(total), "prefix": prefix, "manifest": "present"}
 
 
 def _put_object(bucket: str, token: str, name: str, data: bytes) -> None:
@@ -400,12 +404,40 @@ def _put_object(bucket: str, token: str, name: str, data: bytes) -> None:
         raise BackupError("upload", detail)
 
 
-def _download_latest(bucket: str, dest: Path) -> None:
+def verify_recent_copies(limit: int = 2) -> list[dict[str, str]]:
+    """Check complete copies in a temp folder. Does not write /data or the status record."""
     token = _access_token()
-    items = _list_objects(bucket, token)
-    prefix = _latest_prefix(items)
-    if not prefix:
-        raise BackupError("restore", "No backup copy is in the bucket yet.")
+    items = _list_objects(bucket_name(), token)
+    prefixes = []
+    seen = set()
+    for item in items:
+        name = str(item.get("name") or "")
+        if not name.endswith("/manifest.json"):
+            continue
+        prefix = name[: -len("/manifest.json")]
+        if prefix and "/" not in prefix and prefix not in seen:
+            seen.add(prefix)
+            prefixes.append(prefix)
+    prefixes.sort()
+    reports = []
+    for prefix in prefixes[-limit:]:
+        with tempfile.TemporaryDirectory(prefix="clynotion-restore-") as folder:
+            restored = Path(folder) / "restored"
+            _download_prefix(bucket_name(), token, items, prefix, restored)
+            result = _verify_download(restored)
+        reports.append(
+            {
+                "prefix": prefix,
+                "status": "passed" if result["ok"] else "failed",
+                "files": str(result["files"]),
+                "matched": str(result["matched"]),
+                "detail": str(result.get("detail") or "Checksums matched."),
+            }
+        )
+    return reports
+
+
+def _download_prefix(bucket: str, token: str, items: list[dict[str, Any]], prefix: str, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     for item in items:
         name = str(item.get("name") or "")
@@ -427,7 +459,16 @@ def _download_latest(bucket: str, dest: Path) -> None:
             raise BackupError("download", detail)
         target = dest / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(response.content)
+        target.write_bytes(_raw_bytes(response))
+
+
+def _download_latest(bucket: str, dest: Path) -> None:
+    token = _access_token()
+    items = _list_objects(bucket, token)
+    prefix = _latest_prefix(items)
+    if not prefix:
+        raise BackupError("restore", "No backup copy is in the bucket yet.")
+    _download_prefix(bucket, token, items, prefix, dest)
 
 
 def _list_objects(bucket: str, token: str) -> list[dict[str, Any]]:
@@ -457,23 +498,18 @@ def _list_objects(bucket: str, token: str) -> list[dict[str, Any]]:
 
 
 def _latest_prefix(items: list[dict[str, Any]]) -> str:
-    """Newest prefix that has a manifest. A copy without one is incomplete."""
-    complete = set()
-    seen: dict[str, str] = {}
+    """Newest complete copy. Prefixes are fixed-width timestamps, so name order is time order."""
+    complete = []
     for item in items:
         name = str(item.get("name") or "")
-        if "/" not in name:
+        if not name.endswith("/manifest.json"):
             continue
-        prefix, _, leaf = name.partition("/")
-        if leaf == "manifest.json":
-            complete.add(prefix)
-        updated = str(item.get("updated") or item.get("timeCreated") or "")
-        if prefix not in seen or updated > seen[prefix]:
-            seen[prefix] = updated
-    candidates = {prefix: seen[prefix] for prefix in complete}
-    if not candidates:
+        prefix = name[: -len("/manifest.json")]
+        if prefix and "/" not in prefix:
+            complete.append(prefix)
+    if not complete:
         return ""
-    return max(candidates, key=lambda key: (candidates[key], key))
+    return max(complete)
 
 
 def _verify_download(folder: Path) -> dict[str, Any]:
@@ -487,23 +523,37 @@ def _verify_download(folder: Path) -> dict[str, Any]:
     files = list(payload.get("files") or [])
     matched = 0
     decrypted = 0
+    mismatches: list[str] = []
     for item in files:
-        path = folder / str(item.get("name") or "")
+        name = str(item.get("name") or "")
+        expected_hash = str(item.get("sha256") or "")
+        expected_size = int(item.get("size") or -1)
+        path = folder / name
         if not path.is_file() or path.is_symlink():
+            mismatches.append(f"{name} missing expected {expected_size} {expected_hash[:8]}")
             continue
         data = path.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
-        if digest == item.get("sha256") and len(data) == int(item.get("size") or -1):
+        if digest == expected_hash and len(data) == expected_size:
             matched += 1
-        if path.name == "credentialing.enc":
-            decrypt_utf8(data)
-            decrypted += 1
+            if path.name == "credentialing.enc":
+                decrypt_utf8(data)
+                decrypted += 1
+        else:
+            mismatches.append(
+                f"{name} expected {expected_size} {expected_hash[:8]} actual {len(data)} {digest[:8]}"
+            )
         del data
+    detail = ""
+    if mismatches:
+        detail = "Checksum mismatch: " + "; ".join(mismatches)
+        detail = detail[:500]
     return {
         "files": len(files),
         "matched": matched,
-        "ok": bool(files) and matched == len(files),
+        "ok": bool(files) and not mismatches,
         "decrypted": decrypted,
+        "detail": detail,
     }
 
 
@@ -520,11 +570,38 @@ def _gcs_request(
 
     if method.upper() == "DELETE":
         raise RuntimeError("backup storage cannot delete objects")
-    headers = {"Authorization": f"Bearer {token}"}
+    headers = {"Authorization": f"Bearer {token}", "Accept-Encoding": "identity"}
     if content_type:
         headers["Content-Type"] = content_type
     with httpx.Client(timeout=120.0) as client:
-        return client.request(method, url, params=params, headers=headers, content=content)
+        request = client.build_request(method, url, params=params, headers=headers, content=content)
+        response = client.send(request, stream=True)
+        try:
+            raw = b"".join(response.iter_raw())
+            status = response.status_code
+        finally:
+            response.close()
+    return _RawBody(status, raw)
+
+
+class _RawBody:
+    """Bytes as stored. No gzip or charset decoding."""
+
+    def __init__(self, status: int, raw: bytes) -> None:
+        self.status_code = status
+        self.content = raw
+
+    def json(self) -> Any:
+        return json.loads(self.content.decode("utf-8"))
+
+    @property
+    def text(self) -> str:
+        return self.content.decode("utf-8", errors="replace")
+
+
+def _raw_bytes(response: Any) -> bytes:
+    content = getattr(response, "content", b"")
+    return content if isinstance(content, bytes) else bytes(content)
 
 
 def _google_message(response: Any) -> str:
