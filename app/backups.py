@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import tempfile
 import uuid
 from datetime import datetime
@@ -39,6 +40,24 @@ DEFAULT_IMPERSONATION_URL = (
 FLY_API_SOCKET = "/.fly/api"
 GCS_SCOPE = "https://www.googleapis.com/auth/devstorage.read_write"
 _SUBJECT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"
+_JWT_TEXT = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
+
+
+class BackupError(Exception):
+    def __init__(self, stage: str, detail: str) -> None:
+        self.stage = stage
+        self.detail = detail[:240]
+        super().__init__(f"{stage}: {self.detail}")
+
+
+def _redact(text: str) -> str:
+    cleaned = _JWT_TEXT.sub("[redacted]", text or "")
+    cleaned = re.sub(r"Bearer\s+\S+", "Bearer [redacted]", cleaned, flags=re.IGNORECASE)
+    return " ".join(cleaned.split())[:240]
+
+
+def _log_stage(stage: str, detail: str) -> None:
+    print(f"backup_stage {stage} {_redact(detail)}", flush=True)
 
 
 def data_dir() -> Path:
@@ -120,8 +139,10 @@ def backup_status(practice_id: str) -> dict[str, str]:
     return {
         "backup": str(settings.get("last_backup_status") or ("not_configured" if not configured else "configured")),
         "backup_at": str(settings.get("last_backup_at") or ""),
+        "backup_detail": str(settings.get("last_backup_detail") or ""),
         "restore_test": str(settings.get("last_restore_status") or "not_run"),
         "restore_at": str(settings.get("last_restore_at") or ""),
+        "restore_detail": str(settings.get("last_restore_detail") or ""),
     }
 
 
@@ -147,6 +168,31 @@ def _clear_alert(practice_id: str) -> None:
     due_engine.complete(practice_id=practice_id, source="backup-copy", source_ref="backup")
 
 
+def _remember_backup_failure(practice_id: str, moment: datetime, detail: str) -> dict[str, str]:
+    from app.compliance.audit_chain import note_from_request
+    from app.compliance.store import compliance_store
+
+    reason = _redact(detail) or "Backup copy did not finish."
+    compliance_store.save_settings(
+        practice_id,
+        {
+            "last_backup_status": "failed",
+            "last_backup_at": moment.isoformat(),
+            "last_backup_detail": reason,
+        },
+    )
+    _alert(practice_id, "Backup copy failed. Open Settings. No email was sent.")
+    note_from_request(
+        practice_id,
+        action="backup_failed",
+        object_type="backup",
+        object_id="daily",
+        actor="clynotion",
+        diff={"status": "failed"},
+    )
+    return {"status": "failed", "detail": reason}
+
+
 def run_backup(practice_id: str, *, now: Optional[datetime] = None) -> dict[str, str]:
     """Upload is attempted only when a bucket name exists. The source directory is not written."""
     from app.compliance.audit_chain import note_from_request
@@ -161,27 +207,21 @@ def run_backup(practice_id: str, *, now: Optional[datetime] = None) -> dict[str,
         with tempfile.TemporaryDirectory(prefix="clynotion-backup-") as folder:
             manifest = stage_copy(root, Path(folder))
             _upload(bucket_name(), Path(folder), manifest)
-    except Exception:
-        compliance_store.save_settings(
-            practice_id,
-            {"last_backup_status": "failed", "last_backup_at": moment.isoformat()},
-        )
-        _alert(practice_id, "Backup copy failed. Open Settings. No email was sent.")
-        note_from_request(
-            practice_id,
-            action="backup_failed",
-            object_type="backup",
-            object_id="daily",
-            actor="clynotion",
-            diff={"status": "failed"},
-        )
-        return {"status": "failed"}
+    except BackupError as exc:
+        return _remember_backup_failure(practice_id, moment, f"{exc.stage}: {exc.detail}")
+    except Exception as exc:
+        _log_stage("copy", str(exc))
+        return _remember_backup_failure(practice_id, moment, f"copy: {_redact(str(exc))}")
     after = {item["name"]: item["sha256"] for item in snapshot(root)}
     if before != after:
-        return {"status": "failed"}
+        return _remember_backup_failure(practice_id, moment, "copy: source files changed during the copy")
     compliance_store.save_settings(
         practice_id,
-        {"last_backup_status": "ok", "last_backup_at": moment.isoformat()},
+        {
+            "last_backup_status": "ok",
+            "last_backup_at": moment.isoformat(),
+            "last_backup_detail": "Copied encrypted files.",
+        },
     )
     _clear_alert(practice_id)
     note_from_request(
@@ -205,20 +245,35 @@ def run_restore_test(practice_id: str, *, now: Optional[datetime] = None) -> dic
         return {"status": "not_configured"}
     root = data_dir()
     before = snapshot(root)
+    detail = ""
     try:
         with tempfile.TemporaryDirectory(prefix="clynotion-restore-") as folder:
             restored = Path(folder) / "restored"
             _download_latest(bucket_name(), restored)
             result = _verify_download(restored)
-    except Exception:
+            if result["ok"]:
+                detail = "Checksums matched."
+            else:
+                detail = "The downloaded copy did not match its checksums."
+    except BackupError as exc:
         result = {"files": 0, "matched": 0, "ok": False, "decrypted": 0}
+        detail = exc.detail
+    except Exception as exc:
+        _log_stage("restore", str(exc))
+        result = {"files": 0, "matched": 0, "ok": False, "decrypted": 0}
+        detail = _redact(str(exc)) or "Restore test failed."
     after = snapshot(root)
     if before != after:
         result = {"files": result["files"], "matched": 0, "ok": False, "decrypted": 0}
+        detail = "The live data directory changed during the test."
     status = "passed" if result["ok"] else "failed"
     compliance_store.save_settings(
         practice_id,
-        {"last_restore_status": status, "last_restore_at": moment.isoformat()},
+        {
+            "last_restore_status": status,
+            "last_restore_at": moment.isoformat(),
+            "last_restore_detail": detail,
+        },
     )
     if status == "failed":
         _alert(practice_id, "Backup restore test failed. Open Settings. No email was sent.")
@@ -230,7 +285,7 @@ def run_restore_test(practice_id: str, *, now: Optional[datetime] = None) -> dic
         actor="clynotion",
         diff={"files": result["files"], "matched": result["matched"], "status": status},
     )
-    return {"status": status, "files": result["files"], "matched": result["matched"]}
+    return {"status": status, "files": result["files"], "matched": result["matched"], "detail": detail}
 
 
 def _object_prefix(moment: datetime) -> str:
@@ -258,7 +313,9 @@ def _put_object(bucket: str, token: str, name: str, data: bytes) -> None:
         content_type="application/octet-stream",
     )
     if response.status_code not in {200, 201}:
-        raise RuntimeError("upload failed")
+        detail = f"HTTP {response.status_code} {_google_message(response)}"
+        _log_stage("upload", detail)
+        raise BackupError("upload", detail)
 
 
 def _download_latest(bucket: str, dest: Path) -> None:
@@ -266,7 +323,7 @@ def _download_latest(bucket: str, dest: Path) -> None:
     items = _list_objects(bucket, token)
     prefix = _latest_prefix(items)
     if not prefix:
-        raise RuntimeError("no backup copy")
+        raise BackupError("restore", "No backup copy is in the bucket yet.")
     dest.mkdir(parents=True, exist_ok=True)
     for item in items:
         name = str(item.get("name") or "")
@@ -283,7 +340,9 @@ def _download_latest(bucket: str, dest: Path) -> None:
             params={"alt": "media"},
         )
         if response.status_code != 200:
-            raise RuntimeError("download failed")
+            detail = f"HTTP {response.status_code} {_google_message(response)}"
+            _log_stage("download", detail)
+            raise BackupError("download", detail)
         target = dest / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(response.content)
@@ -305,7 +364,9 @@ def _list_objects(bucket: str, token: str) -> list[dict[str, Any]]:
         if response.status_code == 404:
             return []
         if response.status_code != 200:
-            raise RuntimeError("backup list failed")
+            detail = f"HTTP {response.status_code} {_google_message(response)}"
+            _log_stage("list", detail)
+            raise BackupError("list", detail)
         body = response.json()
         items.extend(body.get("items") or [])
         page = str(body.get("nextPageToken") or "")
@@ -379,13 +440,33 @@ def _gcs_request(
         return client.request(method, url, params=params, headers=headers, content=content)
 
 
+def _google_message(response: Any) -> str:
+    text = ""
+    try:
+        body = response.json()
+    except Exception:
+        body = None
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict):
+            text = str(err.get("message") or err.get("status") or "")
+        elif isinstance(err, str):
+            text = err
+        text = text or str(body.get("error_description") or "")
+    if not text:
+        raw = getattr(response, "text", "") or ""
+        text = raw[:200]
+    return _redact(text)
+
+
 def _access_token() -> str:
     """Exchange the Fly machine identity for a short-lived storage token. The token is not logged."""
     try:
         from google.auth import identity_pool
         from google.auth.transport.requests import Request
     except Exception as exc:
-        raise RuntimeError("keyless credentials are not available") from exc
+        _log_stage("library", str(exc))
+        raise BackupError("library", "keyless credentials are not available") from exc
 
     class _FlySupplier(identity_pool.SubjectTokenSupplier):
         def get_subject_token(self, context: Any, request: Any) -> str:
@@ -400,11 +481,34 @@ def _access_token() -> str:
         service_account_impersonation_url=_config(ENV_IMPERSONATION_URL, DEFAULT_IMPERSONATION_URL),
         scopes=[GCS_SCOPE],
     )
-    creds.refresh(Request())
+    try:
+        creds.refresh(Request())
+    except BackupError:
+        raise
+    except Exception as exc:
+        current: Optional[BaseException] = exc
+        while current is not None:
+            if isinstance(current, BackupError):
+                raise current
+            current = current.__cause__ or current.__context__
+        message = _redact(str(exc))
+        stage = "impersonation" if "iamcredentials.googleapis.com" in message else "sts"
+        _log_stage(stage, message)
+        raise BackupError(stage, f"{stage} {message}") from exc
     token = creds.token
     if not token:
-        raise RuntimeError("keyless credentials are not available")
+        _log_stage("sts", "no access token")
+        raise BackupError("sts", "no access token")
     return str(token)
+
+
+def auth_probe() -> dict[str, str]:
+    """OIDC, STS, and impersonation only. Does not upload. The result contains no token."""
+    try:
+        _access_token()
+    except BackupError as exc:
+        return {"ok": "false", "stage": exc.stage, "detail": exc.detail}
+    return {"ok": "true", "stage": "impersonation", "detail": "token issued"}
 
 
 def _fly_oidc_token(audience: str) -> str:
@@ -415,16 +519,21 @@ def _fly_oidc_token(audience: str) -> str:
         with httpx.Client(transport=transport, base_url="http://localhost", timeout=10.0) as client:
             response = client.post("/v1/tokens/oidc", json={"aud": audience})
     except Exception as exc:
-        raise RuntimeError("keyless credentials are not available") from exc
+        _log_stage("oidc", str(exc))
+        raise BackupError("oidc", f"socket {_redact(str(exc))}") from exc
     if response.status_code != 200:
-        raise RuntimeError("keyless credentials are not available")
+        detail = f"HTTP {response.status_code} {_google_message(response)}"
+        _log_stage("oidc", detail)
+        raise BackupError("oidc", detail)
     text = response.text.strip().strip('"')
     if text.startswith("{"):
         try:
             body = response.json()
         except Exception as exc:
-            raise RuntimeError("keyless credentials are not available") from exc
+            _log_stage("oidc", "unreadable response")
+            raise BackupError("oidc", "unreadable response") from exc
         text = str(body.get("token") or "").strip()
     if not text or text.count(".") < 2:
-        raise RuntimeError("keyless credentials are not available")
+        _log_stage("oidc", "response was not a token")
+        raise BackupError("oidc", "response was not a token")
     return text
