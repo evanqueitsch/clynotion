@@ -167,6 +167,22 @@ def _settings_public(practice_id: str) -> dict[str, Any]:
     }
 
 
+def _eastern_clock(iso: str) -> str:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    try:
+        moment = datetime.fromisoformat(iso)
+    except ValueError:
+        return iso
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=ZoneInfo("America/New_York"))
+    moment = moment.astimezone(ZoneInfo("America/New_York"))
+    hour = moment.hour % 12 or 12
+    ampm = "AM" if moment.hour < 12 else "PM"
+    return f"{moment.strftime('%b')} {moment.day}, {moment.year}, {hour}:{moment.minute:02d} {ampm} ET"
+
+
 def _backup_line(practice_id: str) -> str:
     from app.backups import backup_status, bucket_name
 
@@ -176,20 +192,23 @@ def _backup_line(practice_id: str) -> str:
             "Off-server backup: Not configured. Encrypted files stay on the server until a "
             "US backup bucket is connected. No key file is used. Scheduled jobs do not send email."
         )
-    backup_line = "Last backup: no copy has run yet."
     if item.get("backup_at"):
         label = "OK" if item["backup"] == "ok" else str(item["backup"])
-        backup_line = f"Last backup: {label} at {item['backup_at']}."
-        if item.get("backup_detail"):
-            backup_line = f"{backup_line} {item['backup_detail']}"
-    restore_line = "Last restore test: not run yet."
+        reason = f" ({item['backup_detail']})" if item.get("backup_detail") else ""
+        backup_line = f"Last backup: {label}{reason} at {_eastern_clock(item['backup_at'])}."
+    else:
+        backup_line = "Last backup: no copy has run yet."
     if item.get("restore_at"):
-        restore_line = f"Last restore test: {item['restore_test']} at {item['restore_at']}."
-        if item.get("restore_detail"):
-            restore_line = f"{restore_line} {item['restore_detail']}"
+        reason = f" ({item['restore_detail']})" if item.get("restore_detail") else ""
+        restore_line = (
+            f"Last restore test: {item['restore_test']}{reason} at {_eastern_clock(item['restore_at'])}."
+        )
+    else:
+        restore_line = "Last restore test: not run yet."
     return (
-        "Off-server backup: Configured. "
-        f"{backup_line} {restore_line} "
+        "Off-server backup: Configured.\n"
+        f"{backup_line}\n"
+        f"{restore_line}\n"
         "No key file is used. Scheduled jobs do not send email."
     )
 

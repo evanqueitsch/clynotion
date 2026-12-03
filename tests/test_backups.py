@@ -163,6 +163,99 @@ def test_restore_without_a_copy_is_refused_and_remembered(monkeypatch: pytest.Mo
     assert client.get("/health").json()["restore_test"] == "failed"
 
 
+def test_a_write_during_upload_uses_the_snapshot(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ATTUNE_BACKUP_BUCKET", "h4c-clynotion-backups")
+    monkeypatch.setenv("ATTUNE_DATA_DIR", str(tmp_path))
+    original = b"ciphertext-before-the-upload"
+    (tmp_path / "credentialing.enc").write_bytes(encrypt_utf8('{"kind":"synthetic"}'))
+    (tmp_path / "notes.enc").write_bytes(original)
+    (tmp_path / "notes.enc.tmp").write_bytes(b"partial-write")
+    (tmp_path / "workspace_tokens.enc").write_bytes(b"runtime-token")
+    stored: dict[str, bytes] = {}
+    order: list[str] = []
+
+    def fake_gcs(method, url, *, token, params=None, content=None, content_type=None):
+        del url, token, content_type
+        assert method == "POST"
+        (tmp_path / "notes.enc").write_bytes(b"changed-while-uploading")
+        name = (params or {})["name"]
+        order.append(name.split("/", 1)[1])
+        stored[name] = bytes(content or b"")
+        return _Response(200, payload={})
+
+    monkeypatch.setattr("app.backups._access_token", lambda: "not-a-real-token")
+    monkeypatch.setattr("app.backups._gcs_request", fake_gcs)
+    result = run_backup("practice-a")
+    assert result["status"] == "ok", result
+    assert result["manifest"] == "present"
+    assert order[-1] == "manifest.json"
+    uploaded = [value for name, value in stored.items() if name.endswith("/notes.enc")]
+    assert uploaded == [original]
+    assert "workspace_tokens.enc" not in "".join(order)
+    assert ".tmp" not in "".join(order)
+    assert (tmp_path / "credentialing.enc").read_bytes()
+
+
+def test_restore_ignores_a_copy_without_a_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ATTUNE_BACKUP_BUCKET", "h4c-clynotion-backups")
+
+    def fake_gcs(method, url, *, token, params=None, content=None, content_type=None):
+        del token, params, content, content_type
+        if method == "GET" and url.endswith("/o"):
+            return _Response(200, payload={"items": [
+                {"name": "20260101T000000000000-aaaa/credentialing.enc", "updated": "9"},
+            ]})
+        raise AssertionError(method)
+
+    monkeypatch.setattr("app.backups._access_token", lambda: "not-a-real-token")
+    monkeypatch.setattr("app.backups._gcs_request", fake_gcs)
+    response = client.post("/compliance/restore-test", headers=_alice())
+    assert response.status_code == 409
+    assert "No backup copy is in the bucket yet." in response.json()["detail"]
+
+
+def test_one_changing_file_is_retried(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.backups import _copy_bytes, snapshot_for_upload
+
+    target = tmp_path / "notes.enc"
+    target.write_bytes(b"first-ciphertext")
+    calls = {"n": 0}
+    real = _copy_bytes
+
+    def flip_once(src, dest):
+        real(src, dest)
+        if src.name == "notes.enc" and calls["n"] == 0:
+            calls["n"] += 1
+            src.write_bytes(b"second-ciphertext")
+
+    monkeypatch.setattr("app.backups._copy_bytes", flip_once)
+    dest = tmp_path / "snap"
+    manifest = snapshot_for_upload(tmp_path, dest)
+    assert manifest[0]["name"] == "notes.enc"
+    assert (dest / "notes.enc").read_bytes() == b"second-ciphertext"
+
+
+def test_status_lines_use_plain_eastern_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.compliance.store import compliance_store
+
+    monkeypatch.setenv("ATTUNE_BACKUP_BUCKET", "h4c-clynotion-backups")
+    compliance_store.save_settings(
+        "practice-a",
+        {
+            "last_backup_status": "failed",
+            "last_backup_at": "2026-12-03T11:36:08.528848-05:00",
+            "last_backup_detail": "copy: source files changed during the copy",
+            "last_restore_status": "failed",
+            "last_restore_at": "2026-12-03T11:22:00-05:00",
+            "last_restore_detail": "No backup copy is in the bucket yet.",
+        },
+    )
+    text = client.get("/compliance/settings", headers=_alice()).json()["backup_status"]
+    assert "Last backup: failed (copy: source files changed during the copy) at Dec 3, 2026, 11:36 AM ET." in text
+    assert "Last restore test: failed (No backup copy is in the bucket yet.) at Dec 3, 2026, 11:22 AM ET." in text
+    assert text.count("\n") >= 2
+
+
 def test_google_auth_can_use_the_requests_transport() -> None:
     from google.auth.transport.requests import Request
 
