@@ -177,6 +177,8 @@ def _plain_people(rows: list[dict[str, Any]], *, submitted: bool) -> list[str]:
         submitted_on = eastern_day_label(str(row.get("updated_at") or ""))
         if submitted_on:
             bits.append(f"submitted {submitted_on}")
+        if str(row.get("status") or "") == "late":
+            bits.append("late")
         lines.append("- " + " — ".join(bits))
     return lines
 

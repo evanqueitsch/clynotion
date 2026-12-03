@@ -178,6 +178,25 @@ def can_manage_time(user: User) -> bool:
     return is_hr_admin(user)
 
 
+def _hours_admin(user: User) -> bool:
+    """Melissa or an admin may enter or correct another person's week."""
+    return is_melissa(user) or can_manage_time(user)
+
+
+def _may_correct_locked(user: User, target: str, own: bool, week: date, now: datetime) -> bool:
+    """Melissa may correct a locked week. An admin may correct someone else's past week."""
+    if is_melissa(user):
+        return True
+    return can_manage_time(user) and not own and week < workweek_friday_for(now)
+
+
+def _week_from_query(raw: str) -> date:
+    """Monday, Friday, or any day in the workweek, as that week's Friday."""
+    day = date.fromisoformat(str(raw).strip()[:10])
+    monday = day - timedelta(days=day.weekday())
+    return monday + timedelta(days=4)
+
+
 def can_view_payroll(user: User) -> bool:
     """Payroll dashboard. Admin, or Melissa without making her an Admin."""
     from app.access.resolve import has_permission
@@ -320,6 +339,15 @@ def line_minutes(lines: list[dict[str, Any]]) -> int:
 
 def admin_url(week_ending: str, version: int = SCHEDULE_V2) -> str:
     return f"https://clynotion.com/#time-admin?week={week_ending}&v={int(version)}"
+
+
+def staff_week_url(week_ending: date) -> str:
+    """Deep link that opens this Monday–Friday on Weekly hours after sign-in."""
+    monday = week_ending - timedelta(days=4)
+    return f"https://clynotion.com/#time?week={monday.isoformat()}"
+
+
+APPROVED_WEEK_MESSAGE = "Approved, ask an admin to change it."
 
 
 def week_range_label(week_ending: date) -> str:
@@ -504,6 +532,8 @@ class Submission:
     updated_at: str
     updated_by: str
     schedule_version: int = SCHEDULE_V1
+    late: bool = False
+    submitted_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -518,6 +548,8 @@ class Submission:
             "updated_at": self.updated_at,
             "updated_by": self.updated_by,
             "schedule_version": self.schedule_version,
+            "late": bool(self.late),
+            "submitted_at": self.submitted_at,
         }
 
     @classmethod
@@ -534,6 +566,8 @@ class Submission:
             updated_at=str(data.get("updated_at") or ""),
             updated_by=str(data.get("updated_by") or ""),
             schedule_version=int(data.get("schedule_version") or SCHEDULE_V1),
+            late=bool(data.get("late")),
+            submitted_at=str(data.get("submitted_at") or ""),
         )
 
 
@@ -722,9 +756,8 @@ class TimeStore:
             payload["can_self_test"] = self._is_self_tester(user)
             return payload
 
-    def me_view(self, user: User, now: Optional[datetime] = None) -> dict[str, Any]:
+    def me_view(self, user: User, now: Optional[datetime] = None, week: str = "") -> dict[str, Any]:
         moment = now or utcnow()
-        week = pay_week_ending(moment)
         email = _email(user.email)
         with self.exclusive():
             settings = self._settings.get(user.practice_id)
@@ -732,14 +765,22 @@ class TimeStore:
                 self._apply_scope_locks(user.practice_id, settings, moment)
                 self._flush_if_dirty()
             effective = settings or default_settings(user.practice_id, moment)
-            week = workweek_friday_for(moment)
-            state = self._get_week(user.practice_id, week.isoformat())
-            locked = bool(state and state.locked_at) or not period_is_open(moment, week, effective)
-            entry = self._own_entry(user.practice_id, week.isoformat(), email)
+            current = workweek_friday_for(moment)
+            selected = _week_from_query(week) if (week or "").strip() else current
+            state = self._get_week(user.practice_id, selected.isoformat())
+            closed = week_closed_by_settings(selected, effective)
+            approved = bool(state and state.locked_at)
+            locked = approved or closed or not period_is_open(moment, selected, effective)
+            entry = self._own_entry(user.practice_id, selected.isoformat(), email)
             history = self._history(user.practice_id, email)
             participant = bool(
                 settings and any(row["email"] == email for row in self._active_participants(user.practice_id, settings))
             )
+            edit_message = ""
+            if closed:
+                edit_message = CLOSED_WEEK_MESSAGE
+            elif approved and not _hours_admin(user):
+                edit_message = APPROVED_WEEK_MESSAGE
             return {
                 "practice_id": user.practice_id,
                 "email": email,
@@ -748,7 +789,7 @@ class TimeStore:
                 "can_view_payroll": can_view_payroll(user),
                 "can_correct_locked": is_melissa(user),
                 "can_self_test": self._is_self_tester(user),
-                "can_edit": self._can_write(user, email, week, moment, settings, state),
+                "can_edit": self._can_write(user, email, selected, moment, settings, state),
                 "helper_text": HOURS_HELPER_TEXT,
                 "pay_week_note": (
                     "This total is for the Monday–Friday shown below. "
@@ -758,10 +799,15 @@ class TimeStore:
                 "categories": [
                     {"id": key, "label": label} for key, label in KNOWN_CATEGORIES.items()
                 ],
-                "week": self._week_header(effective, week, state),
+                "week": self._week_header(effective, selected, state),
+                "viewing_current": selected == current,
                 "entry": entry,
                 "history": history,
                 "locked": locked,
+                "approved": approved,
+                "edit_message": edit_message,
+                "overdue_weeks": self._overdue_weeks(user.practice_id, email, effective, moment, participant),
+                "open_weeks": self._open_past_weeks(user.practice_id, email, effective, moment, participant),
             }
 
     def save_hours(
@@ -772,6 +818,7 @@ class TimeStore:
         hours: int,
         minutes: int,
         for_email: str = "",
+        reason: str = "",
         now: Optional[datetime] = None,
     ) -> dict[str, Any]:
         moment = now or utcnow()
@@ -790,12 +837,12 @@ class TimeStore:
                 self._lock_if_due(user.practice_id, settings, week, moment)
             state = self._get_week(user.practice_id, week.isoformat())
             self._authorize_write(user, target, week, moment, settings, state)
+            self._require_past_reason(user, target, week, moment, reason)
             display_name, clinician_id = self._identity(user, target, settings, state)
             key = self._sub_key(user.practice_id, week.isoformat(), target)
             existing_id = self._submission_index.get(key)
-            late = bool(state and state.locked_at) or bool(
-                settings is not None and moment > deadline_instant(week, settings)
-            )
+            past_deadline = bool(settings is not None and moment > deadline_instant(week, settings))
+            late = bool(state and state.locked_at) or past_deadline
             if existing_id:
                 sub = self._submissions[existing_id]
                 before_lines = [dict(line) for line in sub.lines]
@@ -807,13 +854,17 @@ class TimeStore:
                 sub.display_name = display_name or sub.display_name
                 sub.updated_at = _iso(moment)
                 sub.updated_by = user.user_id
+                sub.late = bool(sub.late or late)
+                if not sub.submitted_at:
+                    sub.submitted_at = sub.created_at or _iso(moment)
                 self._append_audit(
                     sub,
                     user=user,
                     now=moment,
-                    late=late,
+                    late=bool(sub.late),
                     before_lines=before_lines,
                     before_minutes=before_minutes,
+                    reason=reason,
                 )
             else:
                 sub = Submission(
@@ -828,6 +879,8 @@ class TimeStore:
                     updated_at=_iso(moment),
                     updated_by=user.user_id,
                     schedule_version=SCHEDULE_V2,
+                    late=late,
+                    submitted_at=_iso(moment),
                 )
                 self._submissions[sub.submission_id] = sub
                 self._submission_index[key] = sub.submission_id
@@ -838,6 +891,7 @@ class TimeStore:
                     late=late,
                     before_lines=None,
                     before_minutes=None,
+                    reason=reason,
                 )
             self._dirty = True
             self._flush_if_dirty()
@@ -850,6 +904,7 @@ class TimeStore:
         *,
         hours: int,
         minutes: int,
+        reason: str = "",
         now: Optional[datetime] = None,
     ) -> dict[str, Any]:
         moment = now or utcnow()
@@ -857,7 +912,7 @@ class TimeStore:
             sub = self._submissions.get(submission_id)
             if sub is None or sub.practice_id != user.practice_id:
                 raise NotFoundError()
-            return self._save_existing(user, sub, hours, minutes, moment)
+            return self._save_existing(user, sub, hours, minutes, moment, reason=reason)
 
     def week_view(
         self, user: User, week_ending: str, now: Optional[datetime] = None, version: Optional[int] = None
@@ -1837,15 +1892,17 @@ class TimeStore:
         if not self._can_write(user, target, week, now, settings, state):
             own = target == _email(user.email)
             locked = bool(state and state.locked_at)
-            if locked and is_melissa(user):
+            if locked and _hours_admin(user):
                 raise TimeAuthzError("That person is not on this locked week's roster.")
-            if not own and not is_melissa(user):
+            if not own and not _hours_admin(user):
                 if can_manage_time(user):
                     raise TimeAuthzError(
                         "Only the employee can edit before cutoff, and only Melissa can edit after cutoff."
                     )
                 raise NotFoundError()
-            if locked or not period_is_open(now, week, settings or default_settings(user.practice_id, now)):
+            if locked and not _hours_admin(user):
+                raise TimeAuthzError(APPROVED_WEEK_MESSAGE)
+            if not period_is_open(now, week, settings or default_settings(user.practice_id, now)):
                 raise TimeAuthzError(
                     "This week is locked. Only Melissa can enter missing hours or corrections."
                 )
@@ -1869,19 +1926,23 @@ class TimeStore:
         own = target == _email(user.email)
         locked = bool(state and state.locked_at)
         if settings is None or not period_is_open(now, week, settings):
-            if not (locked and is_melissa(user) and state is not None):
+            if not (locked and state is not None and _may_correct_locked(user, target, own, week, now)):
                 return False
         if locked:
-            if not is_melissa(user) or state is None:
+            if state is None or not _may_correct_locked(user, target, own, week, now):
                 return False
             return any(row["email"] == target for row in state.snapshot)
         people = self._active_participants(user.practice_id, settings)
         if own and any(row["email"] == target for row in people):
             return True
+        on_roster = any(row["email"] == target for row in people)
+        if is_melissa(user) and now > deadline_instant(week, settings) and on_roster:
+            return True
         return bool(
-            is_melissa(user)
-            and now > deadline_instant(week, settings)
-            and any(row["email"] == target for row in people)
+            can_manage_time(user)
+            and not own
+            and week < workweek_friday_for(now)
+            and on_roster
         )
 
     def _identity(
@@ -1898,6 +1959,73 @@ class TimeStore:
             return user.username or target, ""
         return target, ""
 
+    def _require_past_reason(self, user: User, target: str, week: date, moment: datetime, reason: str) -> None:
+        if week < workweek_friday_for(moment) and target != _email(user.email) and not (reason or "").strip():
+            raise ValueError("A reason is required to change a past week.")
+
+    def _week_choice(self, friday: date, settings: TimeSettings) -> dict[str, str]:
+        spec = _hours_spec(friday, settings)
+        return {
+            "week_ending": friday.isoformat(),
+            "week_start": spec.week_start.isoformat(),
+            "short_label": short_week_range(friday),
+            "label": spec.label,
+        }
+
+    def _overdue_weeks(
+        self,
+        practice_id: str,
+        email: str,
+        settings: TimeSettings,
+        moment: datetime,
+        participant: bool,
+    ) -> list[dict[str, str]]:
+        """Past weeks that still send an overdue reminder for this person."""
+        if not participant or not email:
+            return []
+        current = workweek_friday_for(moment)
+        cursor = locked_through_day(settings) + timedelta(days=7)
+        if cursor < FIRST_LIVE_WEEK_ENDING:
+            cursor = FIRST_LIVE_WEEK_ENDING
+        found: list[dict[str, str]] = []
+        while cursor < current:
+            if not week_closed_by_settings(cursor, settings):
+                state = self._get_week(practice_id, cursor.isoformat())
+                spec = _hours_spec(cursor, settings)
+                missing = self._own_entry(practice_id, cursor.isoformat(), email) is None
+                if missing and not (state and state.locked_at) and spec.deadline_at < moment <= spec.window_end:
+                    found.append(self._week_choice(cursor, settings))
+            cursor += timedelta(days=7)
+        return found
+
+    def _open_past_weeks(
+        self,
+        practice_id: str,
+        email: str,
+        settings: TimeSettings,
+        moment: datetime,
+        participant: bool,
+    ) -> list[dict[str, Any]]:
+        """Past weeks that are still open and not approved, submitted or not."""
+        if not participant or not email:
+            return []
+        current = workweek_friday_for(moment)
+        cursor = locked_through_day(settings) + timedelta(days=7)
+        if cursor < FIRST_LIVE_WEEK_ENDING:
+            cursor = FIRST_LIVE_WEEK_ENDING
+        found: list[dict[str, Any]] = []
+        while cursor < current:
+            if not week_closed_by_settings(cursor, settings):
+                state = self._get_week(practice_id, cursor.isoformat())
+                if not (state and state.locked_at):
+                    entry = self._own_entry(practice_id, cursor.isoformat(), email)
+                    status = "missing" if entry is None else ("late" if entry.get("late") else "submitted")
+                    row = self._week_choice(cursor, settings)
+                    row["status"] = status
+                    found.append(row)
+            cursor += timedelta(days=7)
+        return found
+
     def _save_existing(
         self,
         user: User,
@@ -1905,6 +2033,7 @@ class TimeStore:
         hours: int,
         minutes: int,
         moment: datetime,
+        reason: str = "",
     ) -> dict[str, Any]:
         """Caller holds the lock. ``sub`` is already practice-checked."""
         settings = self._settings.get(user.practice_id)
@@ -1916,6 +2045,7 @@ class TimeStore:
             self._lock_if_due(user.practice_id, settings, week, moment)
         state = self._get_week(user.practice_id, sub.week_ending, sub.schedule_version)
         self._authorize_write(user, sub.email, week, moment, settings, state)
+        self._require_past_reason(user, sub.email, week, moment, reason)
         raw = combine_hours_minutes(hours, minutes)
         lines = total_line(raw)
         before_lines = [dict(line) for line in sub.lines]
@@ -1930,13 +2060,17 @@ class TimeStore:
             sub.updated_at = _iso(moment)
             sub.updated_by = user.user_id
             past_deadline = bool(settings is not None and moment > deadline_instant(week, settings))
+            sub.late = bool(sub.late or state and state.locked_at or past_deadline)
+            if not sub.submitted_at:
+                sub.submitted_at = sub.created_at or _iso(moment)
             self._append_audit(
                 sub,
                 user=user,
                 now=moment,
-                late=bool(state and state.locked_at) or past_deadline,
+                late=bool(sub.late),
                 before_lines=before_lines,
                 before_minutes=before_minutes,
+                reason=reason,
             )
             self._dirty = True
         self._flush_if_dirty()
@@ -1951,6 +2085,7 @@ class TimeStore:
         late: bool,
         before_lines: Optional[list[dict[str, Any]]],
         before_minutes: Optional[int],
+        reason: str = "",
     ) -> None:
         self._audits.append(
             {
@@ -1964,6 +2099,7 @@ class TimeStore:
                 "actor_email": _email(user.email),
                 "at": _iso(now),
                 "late": late,
+                "reason": (reason or "").strip()[:180],
                 "before_minutes": before_minutes,
                 "after_minutes": line_minutes(sub.lines),
                 "before_lines": before_lines,
@@ -2007,6 +2143,8 @@ class TimeStore:
             "decimal_hours": decimal_hours(rounded),
             "lines": [dict(line) for line in sub.lines],
             "updated_at": sub.updated_at,
+            "submitted_at": sub.submitted_at or sub.created_at,
+            "late": bool(sub.late),
         }
 
     def _week_header(self, settings: TimeSettings, week: date, state: Optional[WeekState]) -> dict[str, Any]:
@@ -2102,7 +2240,9 @@ class TimeStore:
                     "email": person["email"],
                     "display_name": person["display_name"] or public["display_name"],
                     "clinician_id": person.get("clinician_id") or sub.clinician_id,
-                    "status": "submitted",
+                    "status": "late" if public.get("late") else "submitted",
+                    "late": bool(public.get("late")),
+                    "submitted_at": public.get("submitted_at") or "",
                     "submission_id": sub.submission_id,
                     "raw_minutes": public["raw_minutes"],
                     "raw_display": public["raw_display"],
@@ -2718,7 +2858,13 @@ def _self_test_summary(entry: dict[str, Any], header: dict[str, Any]) -> dict[st
     }
 
 
-def _mail_parts(spec: HoursSchedule, display_name: str, subject: str, note: str) -> tuple[str, str, str]:
+def _mail_parts(
+    spec: HoursSchedule,
+    display_name: str,
+    subject: str,
+    note: str,
+    link: str = TIME_ENTRY_URL,
+) -> tuple[str, str, str]:
     return compose_reminder(
         week_label=spec.label,
         payroll_label=_long_date(spec.summary_day),
@@ -2726,7 +2872,7 @@ def _mail_parts(spec: HoursSchedule, display_name: str, subject: str, note: str)
         weekday_phrase=subject,
         coverage_note=note,
         display_name=display_name,
-        link=TIME_ENTRY_URL,
+        link=link,
     )
 
 
@@ -2761,6 +2907,7 @@ def render_overdue(spec: HoursSchedule, display_name: str, day: date) -> tuple[s
         display_name,
         "Weekly hours are overdue",
         f"Your hours for {spec.label} were due {_long_date(spec.deadline_on)} and are now overdue.",
+        link=staff_week_url(spec.week_ending),
     )
 
 
@@ -2812,7 +2959,7 @@ def rows_to_csv(rows: list[dict[str, Any]]) -> str:
                 [
                     _csv_cell(row["display_name"]),
                     _csv_cell(row["email"]),
-                    "submitted",
+                    row.get("status") or "submitted",
                     row["raw_minutes"],
                     row["rounded_minutes"],
                     row["decimal_hours"],

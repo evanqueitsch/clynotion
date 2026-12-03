@@ -28,11 +28,13 @@ class HoursBody(BaseModel):
     hours: int = Field(ge=0, le=168)
     minutes: int = Field(ge=0, le=59)
     for_email: str = ""
+    reason: str = ""
 
 
 class HoursPatch(BaseModel):
     hours: int = Field(ge=0, le=168)
     minutes: int = Field(ge=0, le=59)
+    reason: str = ""
 
 
 class SettingsBody(BaseModel):
@@ -75,8 +77,8 @@ def _call(fn):
 
 
 @router.get("/hr/time/me")
-def time_me(user: CurrentUser) -> dict:
-    return _call(lambda: time_store.me_view(user))
+def time_me(user: CurrentUser, week: str = "") -> dict:
+    return _call(lambda: time_store.me_view(user, week=week))
 
 
 @router.get("/hr/time/weeks")
@@ -110,6 +112,7 @@ def time_save_entry(user: CurrentUser, body: HoursBody) -> dict:
             hours=body.hours,
             minutes=body.minutes,
             for_email=body.for_email,
+            reason=body.reason,
         )
     )
 
@@ -122,6 +125,7 @@ def time_patch_entry(user: CurrentUser, submission_id: str, body: HoursPatch) ->
             submission_id,
             hours=body.hours,
             minutes=body.minutes,
+            reason=body.reason,
         )
     )
 
