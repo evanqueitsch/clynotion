@@ -163,6 +163,12 @@ def test_restore_without_a_copy_is_refused_and_remembered(monkeypatch: pytest.Mo
     assert client.get("/health").json()["restore_test"] == "failed"
 
 
+def test_google_auth_can_use_the_requests_transport() -> None:
+    from google.auth.transport.requests import Request
+
+    assert Request is not None
+
+
 def test_error_text_does_not_keep_a_token() -> None:
     from app.backups import _redact
 
