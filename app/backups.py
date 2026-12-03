@@ -103,7 +103,7 @@ def snapshot(root: Path) -> list[dict[str, Any]]:
 def _include(name: str) -> bool:
     """Skip in-progress writes, old local copies, and runtime tokens."""
     base = name.rsplit("/", 1)[-1]
-    if base.endswith(".tmp") or base.endswith(".bak") or ".bak-" in base:
+    if base.endswith(".tmp") or base.endswith(".bak") or base.endswith(".lock") or ".bak-" in base:
         return False
     if base == "workspace_tokens.enc":
         return False
@@ -527,7 +527,8 @@ def _verify_download(folder: Path) -> dict[str, Any]:
     for item in files:
         name = str(item.get("name") or "")
         expected_hash = str(item.get("sha256") or "")
-        expected_size = int(item.get("size") or -1)
+        raw_size = item.get("size")
+        expected_size = -1 if raw_size is None or raw_size == "" else int(raw_size)
         path = folder / name
         if not path.is_file() or path.is_symlink():
             mismatches.append(f"{name} missing expected {expected_size} {expected_hash[:8]}")

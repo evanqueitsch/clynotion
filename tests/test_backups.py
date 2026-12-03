@@ -258,6 +258,20 @@ def test_status_lines_use_plain_eastern_time(monkeypatch: pytest.MonkeyPatch) ->
     assert text.count("\n") >= 2
 
 
+def test_empty_file_size_zero_matches(tmp_path) -> None:
+    from app.backups import _verify_download
+
+    digest = hashlib.sha256(b"").hexdigest()
+    (tmp_path / "hr_time.enc.lock").write_bytes(b"")
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"files": [{"name": "hr_time.enc.lock", "sha256": digest, "size": 0}]}),
+        encoding="utf-8",
+    )
+    result = _verify_download(tmp_path)
+    assert result["ok"] is True
+    assert result["matched"] == 1
+
+
 def test_latest_copy_is_the_newest_manifest_name() -> None:
     from app.backups import _latest_prefix
 
