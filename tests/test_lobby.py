@@ -248,7 +248,131 @@ def test_lobby_pages_are_wired() -> None:
     page = client.get("/")
     assert 'id="settings-lobby"' in page.text
     assert 'id="lobby-alert"' in page.text
-    assert "/static/lobby.js?v=0.30.32" in page.text
+    assert "/static/lobby.js?v=0.30.33" in page.text
     script = client.get("/static/lobby.js")
     assert "Lobby check-in" in script.text
     assert "Save correction" in script.text
+    assert "missed_count" in script.text
+    assert "badge" in script.text
+    assert "Helped at front desk" in script.text
+    assert "showAlerts" in script.text
+    assert "The original time is still on the record." in script.text
+    assert 'timeRoute.path === "lobby"' in page.text
+    assert 'timeRoute.path === "settings-lobby"' in page.text
+    kiosk = client.get("/kiosk")
+    assert "/kiosk/heartbeat" in kiosk.text
+    assert "30000" in kiosk.text
+
+
+def test_alerts_stack_and_front_desk_is_acknowledge_only() -> None:
+    _upload()
+    dana = clinician_store.get("practice-a", "clin-a-dana")
+    assert dana is not None
+    dana.email = "alice@example.com"
+    _pair()
+    client.post("/kiosk/check-in", json={"first": "Test", "last": "Client", "dob": "01/01/1990"})
+    client.post("/kiosk/check-in", json={"first": "Nobody", "last": "Here", "dob": "02/02/1991"})
+    alerts = client.get("/lobby/poll", headers=_alice()).json()["alerts"]
+    assert len(alerts) == 2
+    front = next(item for item in alerts if item["kind"] == "front_desk")
+    session = next(item for item in alerts if item["kind"] == "session")
+    assert session["text"] == "Your client TEST-0001 has checked in"
+    assert "Start session" not in front["text"]
+    refused = client.post(f"/lobby/sessions/{front['id']}/start", headers=_alice())
+    assert refused.status_code == 409
+    acked = client.post(f"/lobby/sessions/{front['id']}/ack", headers=_alice())
+    assert acked.status_code == 200
+    body = acked.json()
+    assert body["status"] == "acknowledged"
+    assert body["started_at"] == ""
+    assert body["ended_at"] == ""
+    assert body["acknowledged_by"] == "alice@example.com"
+    assert body["acknowledged_at"]
+    remaining = client.get("/lobby/poll", headers=_alice()).json()["alerts"]
+    assert [item["id"] for item in remaining] == [session["id"]]
+
+
+def test_missed_alert_records_the_miss_time_and_a_new_send() -> None:
+    from app.lobby.service import advance, check_in, eastern_clock
+
+    _upload()
+    _pair()
+    moment = datetime.now(EASTERN) - timedelta(minutes=6)
+    device = lobby_store.devices("practice-a")[0]
+    check_in("practice-a", device, "Test", "Client", "01/01/1990", now=moment)
+    advance("practice-a")
+    saved = lobby_store.sessions("practice-a")[-1]
+    missed = saved["alerts"][0]
+    resent = saved["alerts"][1]
+    assert missed["status"] == "missed"
+    sent = datetime.fromisoformat(missed["sent_at"])
+    marked = datetime.fromisoformat(missed["missed_at"])
+    assert abs((marked - sent).total_seconds() - 300) < 2
+    assert resent["status"] == "open"
+    alerts = client.get("/lobby/poll", headers=_dana()).json()["alerts"]
+    assert alerts[0]["missed_count"] == 1
+    assert alerts[0]["badge"].startswith("Missed 1 time, sent again at ")
+    assert alerts[0]["alert_id"] == resent["id"]
+    exported = client.get("/lobby/audit.csv", headers=_alice())
+    text = exported.text
+    assert f"sent {eastern_clock(missed['sent_at'])}" in text
+    assert f"missed {eastern_clock(missed['missed_at'])}" in text
+    assert f"sent {eastern_clock(resent['sent_at'])}" in text
+    from app.compliance.store import compliance_store
+
+    actions = [item.get("action") for item in compliance_store.audit_entries("practice-a")]
+    assert actions.count("lobby_alert_sent") >= 2
+    assert "lobby_alert_missed" in actions
+
+
+def test_ended_session_csv_shows_original_and_corrected_times() -> None:
+    _upload()
+    _pair()
+    client.post("/kiosk/check-in", json={"first": "Test", "last": "Client", "dob": "01/01/1990"})
+    alerts = client.get("/lobby/poll", headers=_dana()).json()["alerts"]
+    session_id = alerts[0]["id"]
+    client.post(f"/lobby/sessions/{session_id}/start", headers=_dana())
+    ended = client.post(f"/lobby/sessions/{session_id}/end", headers=_dana())
+    assert ended.status_code == 200
+    body = ended.json()
+    assert body["original_start_display"]
+    assert body["original_end_display"]
+    assert body["duration_seconds"] >= 0
+    assert body["clinician_name"] == "Dana Okonkwo"
+    original_end = body["original_end_display"]
+    fixed = client.post(
+        f"/lobby/sessions/{session_id}/correct",
+        headers=_alice(),
+        json={"field": "end", "value": (datetime.now(EASTERN) + timedelta(hours=1)).isoformat(), "reason": "clock was off"},
+    )
+    assert fixed.status_code == 200
+    assert fixed.json()["original_end_display"] == original_end
+    assert fixed.json()["ended_display"] != original_end
+    assert fixed.json()["corrected"] is True
+    exported = client.get(f"/lobby/audit.csv?client_id=TEST-0001", headers=_alice())
+    text = exported.text
+    assert "original_end" in text.splitlines()[0]
+    assert "corrected_end" in text.splitlines()[0]
+    assert "correction_reason" in text.splitlines()[0]
+    assert "corrected_by" in text.splitlines()[0]
+    assert "corrected_at" in text.splitlines()[0]
+    assert "clinician_name" in text.splitlines()[0]
+    assert "Dana Okonkwo" in text
+    assert original_end in text
+    assert "clock was off" in text
+    assert "alice@example.com" in text
+    assert "Test Client" not in text
+
+
+def test_revoked_kiosk_heartbeat_asks_to_pair_again() -> None:
+    _upload()
+    _pair()
+    beating = client.get("/kiosk/heartbeat")
+    assert beating.status_code == 200
+    assert beating.json()["paired"] is True
+    device_id = lobby_store.devices("practice-a")[0]["id"]
+    revoked = client.post(f"/lobby/devices/{device_id}/revoke", headers=_alice())
+    assert revoked.status_code == 200
+    again = client.get("/kiosk/heartbeat")
+    assert again.status_code == 401
+    assert "paired" in again.json()["detail"].lower()
