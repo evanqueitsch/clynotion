@@ -63,14 +63,13 @@ def run_scheduled(
             else:
                 summary["integrity"] = "waiting"
         folder = str(settings.get("drive_folder_id") or "").strip()
-        if not folder:
-            continue
-        summary["drive"] = "configured"
-        day = local.date().isoformat()
-        if local.hour >= 7 and str(settings.get("last_drive_day") or "") != day:
-            outcome = copy_audit_day(practice_id, day, folder, uploader=uploader)
-            compliance_store.save_settings(practice_id, {"last_drive_day": day})
-            summary["drive"] = "copied" if outcome.get("status") == "copied" else str(outcome.get("status") or "not_configured")
+        if folder:
+            summary["drive"] = "configured"
+            day = local.date().isoformat()
+            if local.hour >= 7 and str(settings.get("last_drive_day") or "") != day:
+                outcome = copy_audit_day(practice_id, day, folder, uploader=uploader)
+                compliance_store.save_settings(practice_id, {"last_drive_day": day})
+                summary["drive"] = "copied" if outcome.get("status") == "copied" else str(outcome.get("status") or "not_configured")
         from app.backups import bucket_name, run_backup, run_restore_test
 
         summary["backup"] = "not_configured"
