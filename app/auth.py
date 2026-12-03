@@ -265,7 +265,7 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="This Workspace account is suspended or deleted.",
         )
-    if request.cookies.get(COOKIE_NAME):
+    if request.cookies.get(COOKIE_NAME) and request.url.path != "/lobby/poll":
         # This request is activity. Refresh last-activity before the handler can
         # shorten the idle limit, so the person saving is not signed out.
         request.state.refreshed_token = issue_token(

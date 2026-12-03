@@ -281,4 +281,10 @@ def time_tick(request: Request) -> dict:
         run_scheduled()
     except Exception:
         pass
+    try:
+        from app.lobby.service import tick
+
+        tick()
+    except Exception:
+        pass
     return result

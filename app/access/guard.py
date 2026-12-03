@@ -68,6 +68,10 @@ def required_permission(path: str) -> str | None:
         return None
     if path in ("/home", "/practice") or path.startswith("/attune"):
         return None
+    if path == "/kiosk" or path.startswith("/kiosk/"):
+        return None
+    if path.startswith("/lobby/poll") or path.startswith("/lobby/sessions"):
+        return None
     return MANAGE_ROLES
 
 
@@ -102,6 +106,16 @@ async def access_middleware(request: Request, call_next):
     path = request.url.path
     if request.method == "OPTIONS" or path == "/" or any(path.startswith(prefix) for prefix in _PUBLIC_PREFIXES):
         return await call_next(request)
+    if path.startswith("/lobby/audit") and request.method == "GET":
+        user = _user_from_request(request)
+        if user is None:
+            return JSONResponse({"detail": "Not authenticated"}, status_code=401)
+        from app.access.resolve import assigned_role_id
+
+        role = assigned_role_id(user)
+        if is_owner(user) or role in {"admin", "practice_owner"}:
+            return await call_next(request)
+        return JSONResponse({"detail": "You do not have access to that."}, status_code=403)
     if path.startswith("/compliance/audit") and request.method == "GET" or (
         path.startswith("/compliance/screening/hire/") and request.method == "GET"
     ):
@@ -114,6 +128,7 @@ async def access_middleware(request: Request, call_next):
     needed = required_permission(path)
     authenticated = path in ("/home", "/catalog", "/practice") or path.startswith("/attune")
     authenticated = authenticated or path.startswith("/due") or path.startswith("/denials")
+    authenticated = authenticated or path.startswith("/lobby/poll") or path.startswith("/lobby/sessions")
     if needed is None and not authenticated:
         return await call_next(request)
     user = _user_from_request(request)
