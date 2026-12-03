@@ -86,5 +86,3 @@ jobs:
               raise SystemExit(f"unexpected integrity status {body.get('integrity')}")
           print("public version", body["version"], "sam", body["sam"], "integrity", body["integrity"])
           PY
-          # One verification copy. Prints prefix, file count, and bytes. No token text.
-          flyctl ssh console -a clynotion -C "/app/.venv/bin/python -c \"from app.backups import run_backup; from app.google_oauth import default_practice_id; r=run_backup(default_practice_id()); print('backup_result', {k: r.get(k) for k in ('status','files','bytes','prefix','manifest','detail')})\"" || echo "backup verification could not run"
