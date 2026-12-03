@@ -913,9 +913,11 @@
         await ui().api("/compliance/backup", { method: "POST" });
         backupResult.className = "status";
         backupResult.textContent = "Backup copied. No email was sent.";
+        await renderSettings();
       } catch (error) {
         backupResult.className = "status error";
         backupResult.textContent = error.message || "Backup did not run.";
+        await renderSettings();
       }
     });
     root.appendChild(backupButton);
@@ -928,10 +930,12 @@
       try {
         await ui().api("/compliance/restore-test", { method: "POST" });
         restoreResult.className = "status";
-        restoreResult.textContent = "Restore test finished. No email was sent.";
+        restoreResult.textContent = "Restore test passed. No email was sent.";
+        await renderSettings();
       } catch (error) {
         restoreResult.className = "status error";
-        restoreResult.textContent = error.message || "Restore test did not run.";
+        restoreResult.textContent = error.message || "Restore test did not pass.";
+        await renderSettings();
       }
     });
     root.appendChild(restoreButton);

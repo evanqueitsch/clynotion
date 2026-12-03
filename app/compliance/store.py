@@ -143,6 +143,18 @@ class ComplianceStore:
             found["drive_folder_id"] = str(found.get("drive_folder_id") or "")
             if raw.get("idle_minutes") not in (None, ""):
                 found["idle_minutes"] = raw.get("idle_minutes")
+            for key in (
+                "last_backup_status",
+                "last_backup_at",
+                "last_backup_detail",
+                "last_backup_day",
+                "last_restore_status",
+                "last_restore_at",
+                "last_restore_detail",
+                "last_restore_quarter",
+            ):
+                if raw.get(key) not in (None, ""):
+                    found[key] = raw.get(key)
             return found
 
     def any_enabled(self) -> dict[str, bool]:
@@ -180,9 +192,11 @@ class ComplianceStore:
                 "last_drive_day",
                 "last_backup_status",
                 "last_backup_at",
+                "last_backup_detail",
                 "last_backup_day",
                 "last_restore_status",
                 "last_restore_at",
+                "last_restore_detail",
                 "last_restore_quarter",
             ):
                 if key in updates:

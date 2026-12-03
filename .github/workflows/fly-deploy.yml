@@ -74,7 +74,7 @@ jobs:
           python3 - <<'PY'
           import json, urllib.request
           body = json.load(urllib.request.urlopen("https://clynotion.com/health", timeout=20))
-          if body.get("version") != "0.30.25":
+          if body.get("version") != "0.30.26":
               raise SystemExit(f"public version is {body.get('version')}")
           if body.get("sam") != "configured":
               raise SystemExit(f"sam status is {body.get('sam')}")
@@ -86,3 +86,5 @@ jobs:
               raise SystemExit(f"unexpected integrity status {body.get('integrity')}")
           print("public version", body["version"], "sam", body["sam"], "integrity", body["integrity"])
           PY
+          # Auth only: OIDC, STS, and impersonation. No upload and no token text.
+          flyctl ssh console -a clynotion -C "/app/.venv/bin/python -c \"from app.backups import auth_probe; print(auth_probe())\"" || echo "backup auth probe could not run"

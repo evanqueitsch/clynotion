@@ -176,17 +176,21 @@ def _backup_line(practice_id: str) -> str:
             "Off-server backup: Not configured. Encrypted files stay on the server until a "
             "US backup bucket is connected. No key file is used. Scheduled jobs do not send email."
         )
-    if item["backup"] in {"", "configured", "not_run"} and not item["backup_at"]:
-        return (
-            "Off-server backup: Configured. No copy has run yet. "
-            "The daily copy runs after 7:00 AM Eastern. Run backup now copies the encrypted files once. "
-            "No key file is used. Scheduled jobs do not send email."
-        )
-    when = item["backup_at"] or "not yet"
-    restore = item["restore_at"] or "not yet"
+    backup_line = "Last backup: no copy has run yet."
+    if item.get("backup_at"):
+        label = "OK" if item["backup"] == "ok" else str(item["backup"])
+        backup_line = f"Last backup: {label} at {item['backup_at']}."
+        if item.get("backup_detail"):
+            backup_line = f"{backup_line} {item['backup_detail']}"
+    restore_line = "Last restore test: not run yet."
+    if item.get("restore_at"):
+        restore_line = f"Last restore test: {item['restore_test']} at {item['restore_at']}."
+        if item.get("restore_detail"):
+            restore_line = f"{restore_line} {item['restore_detail']}"
     return (
-        f"Off-server backup: {item['backup']} at {when}. "
-        f"Last restore test: {item['restore_test']} at {restore}. No email is sent."
+        "Off-server backup: Configured. "
+        f"{backup_line} {restore_line} "
+        "No key file is used. Scheduled jobs do not send email."
     )
 
 
@@ -203,9 +207,10 @@ def post_backup(user: CurrentUser) -> dict[str, Any]:
             detail="Backup storage is not set up yet. Nothing was copied and no email was sent.",
         )
     if result["status"] != "ok":
+        reason = str(result.get("detail") or "Backup copy did not finish.")
         raise HTTPException(
             status_code=502,
-            detail="Backup copy did not finish. Nothing on this server was changed and no email was sent.",
+            detail=f"{reason} Nothing on this server was changed and no email was sent.",
         )
     return result
 
@@ -222,6 +227,9 @@ def post_restore_test(user: CurrentUser) -> dict[str, Any]:
             status_code=400,
             detail="Backup storage is not set up yet. Nothing was copied and no email was sent.",
         )
+    if result["status"] != "passed":
+        reason = str(result.get("detail") or "Restore test did not pass.")
+        raise HTTPException(status_code=409, detail=f"{reason} No email was sent.")
     return result
 
 
