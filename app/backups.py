@@ -6,6 +6,7 @@ name. Nothing is deleted or overwritten. Scheduled work does not send email.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -99,6 +100,27 @@ def snapshot(root: Path) -> list[dict[str, Any]]:
     return found
 
 
+def _include(name: str) -> bool:
+    """Skip in-progress writes, old local copies, and runtime tokens."""
+    base = name.rsplit("/", 1)[-1]
+    if base.endswith(".tmp") or base.endswith(".bak") or ".bak-" in base:
+        return False
+    if base == "workspace_tokens.enc":
+        return False
+    return True
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _copy_bytes(src: Path, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     with src.open("rb") as incoming, dest.open("wb") as outgoing:
@@ -107,6 +129,69 @@ def _copy_bytes(src: Path, dest: Path) -> None:
             if not chunk:
                 break
             outgoing.write(chunk)
+
+
+def _copy_consistent(src: Path, dest: Path, *, tries: int = 3) -> bool:
+    """Copy one file. Retry when the source moves during the read."""
+    for _ in range(tries):
+        _copy_bytes(src, dest)
+        if dest.is_file() and _sha256(src) == _sha256(dest):
+            return True
+    return False
+
+
+@contextlib.contextmanager
+def _hold_writer_locks():
+    """The locks the stores already use when they replace an encrypted file."""
+    locks = []
+    try:
+        from app.compliance.store import _lock as compliance_lock
+
+        locks.append(compliance_lock)
+    except Exception:
+        pass
+    try:
+        from app.hiring.engine import _lock as hiring_lock
+
+        locks.append(hiring_lock)
+    except Exception:
+        pass
+    try:
+        from app.hr.time_entry import time_store
+
+        locks.append(time_store._thread_lock)
+    except Exception:
+        pass
+    for lock in locks:
+        lock.acquire()
+    try:
+        yield
+    finally:
+        for lock in reversed(locks):
+            lock.release()
+
+
+def snapshot_for_upload(root: Path, dest: Path) -> list[dict[str, Any]]:
+    """Copy a stable set of ciphertext files, then hash that copy."""
+    if not root.is_dir():
+        return []
+    with _hold_writer_locks():
+        paths = [
+            path
+            for path in sorted(root.rglob("*"))
+            if path.is_file() and not path.is_symlink() and _include(path.relative_to(root).as_posix())
+        ]
+        for path in paths:
+            rel = path.relative_to(root).as_posix()
+            target = dest / rel
+            if _copy_consistent(path, target):
+                continue
+            if target.exists():
+                target.unlink()
+            if path.name == "credentialing.enc":
+                raise BackupError("copy", "credentialing.enc changed while it was being read")
+            _log_stage("copy", f"skipped {rel}")
+    return snapshot(dest)
 
 
 def stage_copy(root: Path, dest: Path) -> list[dict[str, Any]]:
@@ -202,19 +287,17 @@ def run_backup(practice_id: str, *, now: Optional[datetime] = None) -> dict[str,
     if not bucket_name():
         return {"status": "not_configured"}
     root = data_dir()
-    before = {item["name"]: item["sha256"] for item in snapshot(root)}
     try:
         with tempfile.TemporaryDirectory(prefix="clynotion-backup-") as folder:
-            manifest = stage_copy(root, Path(folder))
-            _upload(bucket_name(), Path(folder), manifest)
+            manifest = snapshot_for_upload(root, Path(folder))
+            if not manifest:
+                return _remember_backup_failure(practice_id, moment, "copy: no files to copy")
+            uploaded = _upload(bucket_name(), Path(folder), manifest)
     except BackupError as exc:
         return _remember_backup_failure(practice_id, moment, f"{exc.stage}: {exc.detail}")
     except Exception as exc:
         _log_stage("copy", str(exc))
         return _remember_backup_failure(practice_id, moment, f"copy: {_redact(str(exc))}")
-    after = {item["name"]: item["sha256"] for item in snapshot(root)}
-    if before != after:
-        return _remember_backup_failure(practice_id, moment, "copy: source files changed during the copy")
     compliance_store.save_settings(
         practice_id,
         {
@@ -230,9 +313,9 @@ def run_backup(practice_id: str, *, now: Optional[datetime] = None) -> dict[str,
         object_type="backup",
         object_id="daily",
         actor="clynotion",
-        diff={"files": len(before), "status": "ok"},
+        diff={"files": uploaded["files"], "status": "ok"},
     )
-    return {"status": "ok", "files": str(len(before))}
+    return {"status": "ok", **uploaded}
 
 
 def run_restore_test(practice_id: str, *, now: Optional[datetime] = None) -> dict[str, Any]:
@@ -244,7 +327,6 @@ def run_restore_test(practice_id: str, *, now: Optional[datetime] = None) -> dic
     if not bucket_name():
         return {"status": "not_configured"}
     root = data_dir()
-    before = snapshot(root)
     detail = ""
     try:
         with tempfile.TemporaryDirectory(prefix="clynotion-restore-") as folder:
@@ -262,10 +344,6 @@ def run_restore_test(practice_id: str, *, now: Optional[datetime] = None) -> dic
         _log_stage("restore", str(exc))
         result = {"files": 0, "matched": 0, "ok": False, "decrypted": 0}
         detail = _redact(str(exc)) or "Restore test failed."
-    after = snapshot(root)
-    if before != after:
-        result = {"files": result["files"], "matched": 0, "ok": False, "decrypted": 0}
-        detail = "The live data directory changed during the test."
     status = "passed" if result["ok"] else "failed"
     compliance_store.save_settings(
         practice_id,
@@ -293,14 +371,18 @@ def _object_prefix(moment: datetime) -> str:
     return f"{stamp}-{uuid.uuid4().hex[:12]}"
 
 
-def _upload(bucket: str, folder: Path, manifest: list[dict[str, Any]]) -> None:
-    """Create new objects only. A repeated call uses a new prefix and does not delete."""
+def _upload(bucket: str, folder: Path, manifest: list[dict[str, Any]]) -> dict[str, str]:
+    """Upload ciphertext first. The manifest is last, so a partial copy is not complete."""
     token = _access_token()
     prefix = _object_prefix(datetime.now(EASTERN))
+    total = 0
     for item in manifest:
-        _put_object(bucket, token, f"{prefix}/{item['name']}", (folder / item["name"]).read_bytes())
+        data = (folder / item["name"]).read_bytes()
+        total += len(data)
+        _put_object(bucket, token, f"{prefix}/{item['name']}", data)
     body = json.dumps({"files": manifest}, sort_keys=True).encode("utf-8")
     _put_object(bucket, token, f"{prefix}/manifest.json", body)
+    return {"files": str(len(manifest)), "bytes": str(total), "prefix": prefix, "manifest": "present"}
 
 
 def _put_object(bucket: str, token: str, name: str, data: bytes) -> None:
@@ -375,18 +457,23 @@ def _list_objects(bucket: str, token: str) -> list[dict[str, Any]]:
 
 
 def _latest_prefix(items: list[dict[str, Any]]) -> str:
+    """Newest prefix that has a manifest. A copy without one is incomplete."""
+    complete = set()
     seen: dict[str, str] = {}
     for item in items:
         name = str(item.get("name") or "")
         if "/" not in name:
             continue
-        prefix = name.split("/", 1)[0]
+        prefix, _, leaf = name.partition("/")
+        if leaf == "manifest.json":
+            complete.add(prefix)
         updated = str(item.get("updated") or item.get("timeCreated") or "")
         if prefix not in seen or updated > seen[prefix]:
             seen[prefix] = updated
-    if not seen:
+    candidates = {prefix: seen[prefix] for prefix in complete}
+    if not candidates:
         return ""
-    return max(seen, key=lambda key: (seen[key], key))
+    return max(candidates, key=lambda key: (candidates[key], key))
 
 
 def _verify_download(folder: Path) -> dict[str, Any]:

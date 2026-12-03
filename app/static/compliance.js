@@ -902,6 +902,7 @@
     }));
     const backup = document.createElement("p");
     backup.className = "meta";
+    backup.style.whiteSpace = "pre-line";
     backup.textContent = data.backup_status || "";
     root.appendChild(backup);
     const backupResult = document.createElement("p");
