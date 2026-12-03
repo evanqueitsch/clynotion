@@ -427,6 +427,8 @@ def get_audit(
         ma_only=ma.strip() in {"1", "true", "yes"},
         status=status.strip(),
     )
+    for row in rows:
+        row.pop("clinician_id", None)
     payload: dict[str, Any] = {"sessions": rows}
     if integrity.strip().lower() in {"1", "true", "yes"}:
         chain = verify_chain(user.practice_id)

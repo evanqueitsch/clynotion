@@ -311,18 +311,37 @@
     return wrap;
   }
 
+  function clockOnly(display) {
+    const match = String(display || "").match(/(\d{1,2}:\d{2} [AP]M)/);
+    return match ? match[1] : String(display || "");
+  }
+
+  function timePhrase(label, current, original) {
+    if (!current) return "";
+    if (original && original !== current) {
+      return label + " " + current + " Corrected (was " + clockOnly(original) + ")";
+    }
+    return label + " " + current;
+  }
+
+  function staffLabel(row) {
+    const name = row.clinician_name || "";
+    if (name && name.indexOf("gw:") !== 0) return name;
+    return row.clinician_email || "";
+  }
+
   function sessionLine(row) {
     const block = document.createElement("p");
-    const who = row.clinician_name || row.clinician_email || "";
-    const bits = [row.client_id || "Unmatched", who, row.status, row.ma ? "MA" : ""].filter(Boolean);
+    const bits = [row.client_id || "Unmatched", staffLabel(row), row.status, row.ma ? "MA" : ""].filter(Boolean);
     let text = bits.join(" · ") + " checked in " + (row.checked_in_display || "");
-    if (row.original_start_display) text += " · start " + row.original_start_display;
-    if (row.original_end_display) text += " · end " + row.original_end_display;
+    const start = timePhrase("start", row.started_display, row.original_start_display);
+    const end = timePhrase("end", row.ended_display, row.original_end_display);
+    if (start) text += " · " + start;
+    if (end) text += " · " + end;
     if (row.ended_at) {
       const seconds = Number(row.duration_seconds) || 0;
       text += " · " + Math.floor(seconds / 60) + "m " + (seconds % 60) + "s";
     }
-    if (row.corrected) text += " · Corrected";
     if (row.status === "acknowledged") text += " · acknowledged " + (row.acknowledged_display || "") + (row.acknowledged_by ? " by " + row.acknowledged_by : "");
     block.textContent = text;
     if (!row.unmatched && (row.status === "checked_in" || row.status === "needs_review")) {
@@ -439,12 +458,11 @@
       }
       (data.sessions || []).forEach(function (row) {
         const line = document.createElement("p");
-        const who = row.clinician_name || row.clinician_email || "";
-        const bits = [row.client_id || "Unmatched", who, row.ma ? "MA" : "", row.status, row.checked_in_display];
-        if (row.original_start_display) bits.push("original start " + row.original_start_display);
-        if (row.started_display && row.started_display !== row.original_start_display) bits.push("corrected start " + row.started_display);
-        if (row.original_end_display) bits.push("original end " + row.original_end_display);
-        if (row.ended_display && row.ended_display !== row.original_end_display) bits.push("corrected end " + row.ended_display);
+        const bits = [row.client_id || "Unmatched", staffLabel(row), row.ma ? "MA" : "", row.status, row.checked_in_display];
+        const start = timePhrase("start", row.started_display, row.original_start_display);
+        const end = timePhrase("end", row.ended_display, row.original_end_display);
+        if (start) bits.push(start);
+        if (end) bits.push(end);
         (row.corrections || []).forEach(function (item) {
           bits.push(item.reason || "");
           bits.push(item.actor || "");
