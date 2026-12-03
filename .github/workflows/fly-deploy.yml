@@ -54,6 +54,13 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
+      - name: Check grid import window
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          flyctl ssh console -a clynotion -C "/app/.venv/bin/python /app/scripts/check_grid_import_window.py"
+
       - name: Verify Practice Owner
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
