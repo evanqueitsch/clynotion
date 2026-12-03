@@ -248,6 +248,7 @@ def test_lobby_pages_are_wired() -> None:
     page = client.get("/")
     assert 'id="settings-lobby"' in page.text
     assert 'id="lobby-alert"' in page.text
-    assert "/static/lobby.js?v=0.30.31" in page.text
+    assert "/static/lobby.js?v=0.30.32" in page.text
     script = client.get("/static/lobby.js")
     assert "Lobby check-in" in script.text
+    assert "Save correction" in script.text

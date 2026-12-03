@@ -224,6 +224,37 @@
     renderDevices().catch(function () {});
   }
 
+  function correctionForm(row, refresh) {
+    const wrap = document.createElement("span");
+    const field = document.createElement("select");
+    [["start", "Start"], ["end", "End"]].forEach(function (pair) {
+      const opt = document.createElement("option");
+      opt.value = pair[0];
+      opt.textContent = pair[1];
+      field.appendChild(opt);
+    });
+    const value = document.createElement("input");
+    value.type = "datetime-local";
+    const reason = document.createElement("input");
+    reason.placeholder = "Reason";
+    const save = document.createElement("button");
+    save.type = "button";
+    save.textContent = "Save correction";
+    save.addEventListener("click", async function () {
+      if (!value.value || !reason.value.trim()) return;
+      await ui().api("/lobby/sessions/" + row.id + "/correct", {
+        method: "POST",
+        json: {field: field.value, value: new Date(value.value).toISOString(), reason: reason.value.trim()},
+      });
+      refresh();
+    });
+    wrap.appendChild(field);
+    wrap.appendChild(value);
+    wrap.appendChild(reason);
+    wrap.appendChild(save);
+    return wrap;
+  }
+
   function sessionLine(row) {
     const block = document.createElement("p");
     const bits = [row.client_id || "Unmatched", row.status, row.ma ? "MA" : ""].filter(Boolean);
@@ -238,6 +269,7 @@
       });
       block.appendChild(start);
     }
+    block.appendChild(correctionForm(row, openMine));
     if (row.status === "in_progress" || (row.status === "needs_review" && row.started_at)) {
       const end = document.createElement("button");
       end.type = "button";
@@ -342,6 +374,7 @@
       (data.sessions || []).forEach(function (row) {
         const line = document.createElement("p");
         line.textContent = [row.client_id || "Unmatched", row.clinician_id, row.ma ? "MA" : "", row.status, row.checked_in_display, row.started_display, row.ended_display].filter(Boolean).join(" · ");
+        line.appendChild(correctionForm(row, function () { load(false); }));
         table.appendChild(line);
       });
       csv.href = "/lobby/audit.csv?" + query();
