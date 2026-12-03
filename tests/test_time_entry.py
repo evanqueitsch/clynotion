@@ -572,20 +572,25 @@ def test_server_locks_at_cutoff_without_a_tick_and_only_melissa_can_correct(clie
     set_clock(datetime(2026, 12, 5, 5, 0, tzinfo=timezone.utc))
     late_self = _enter(client, _jordan(), 6, 0)
     assert late_self.status_code == 403
-    assert "Melissa" in late_self.json()["detail"]
+    assert late_self.json()["detail"] == "Approved, ask an admin to change it."
 
-    for headers in (_alice(), _auth(_evan())):
-        denied = client.patch(
-            f"/hr/time/entries/{submission_id}",
-            headers=headers,
-            json={"hours": 9, "minutes": 0},
-        )
-        assert denied.status_code == 403, denied.text
+    needs_reason = client.patch(
+        f"/hr/time/entries/{submission_id}",
+        headers=_alice(),
+        json={"hours": 9, "minutes": 0},
+    )
+    assert needs_reason.status_code == 422, needs_reason.text
+    denied = client.patch(
+        f"/hr/time/entries/{submission_id}",
+        headers=_auth(_evan()),
+        json={"hours": 9, "minutes": 0},
+    )
+    assert denied.status_code == 403, denied.text
 
     corrected = client.patch(
         f"/hr/time/entries/{submission_id}",
         headers=_auth(_melissa()),
-        json={"hours": 5, "minutes": 16},
+        json={"hours": 5, "minutes": 16, "reason": "payroll correction"},
     )
     assert corrected.status_code == 200, corrected.text
     assert corrected.json()["raw_minutes"] == 316
@@ -607,7 +612,7 @@ def test_server_locks_at_cutoff_without_a_tick_and_only_melissa_can_correct(clie
     missing = client.post(
         "/hr/time/entries",
         headers=_auth(_melissa()),
-        json={"week_ending": WEEK, "hours": 1, "minutes": 0, "for_email": "sam@heart4change.org"},
+        json={"week_ending": WEEK, "hours": 1, "minutes": 0, "for_email": "sam@heart4change.org", "reason": "entered the missing week"},
     )
     assert missing.status_code == 200, missing.text
     filled = next(row for row in client.get(f"/hr/time/week?week_ending={WEEK}", headers=_alice()).json()["audits"] if row["employee_email"] == "sam@heart4change.org")
@@ -658,7 +663,17 @@ def test_settings_do_not_unlock_or_grant_correction_or_rewrite_the_locked_week(c
     assert emails == ["jordan@heart4change.org", "sam@heart4change.org"]
     denied = _enter(client, _evan(), 1, 0, for_email="jordan@heart4change.org")
     assert denied.status_code == 403
-    allowed = _enter(client, _melissa(), 4, 0, for_email="jordan@heart4change.org")
+    allowed = client.post(
+        "/hr/time/entries",
+        headers=_auth(_melissa()),
+        json={
+            "week_ending": WEEK,
+            "hours": 4,
+            "minutes": 0,
+            "for_email": "jordan@heart4change.org",
+            "reason": "payroll correction",
+        },
+    )
     assert allowed.status_code == 200, allowed.text
 
 
@@ -820,7 +835,7 @@ def test_summary_is_practice_isolated_and_melissa_edits_do_not_send_mail(client:
     patched = client.patch(
         f"/hr/time/entries/{_submission_id(client)}",
         headers=_auth(_melissa()),
-        json={"hours": 5, "minutes": 16},
+        json={"hours": 5, "minutes": 16, "reason": "payroll correction"},
     )
     assert patched.status_code == 200
     assert len(mailer.sent) == before
@@ -1599,4 +1614,79 @@ def test_real_schedule_and_test_copies_use_november_9_through_13(client: TestCli
         assert "Hi Melissa," in summaries[0].text
     finally:
         clear_mailer_for_tests()
+        set_clock(None)
+
+
+def test_past_overdue_week_can_be_submitted_late_and_stops_that_reminder(client: TestClient) -> None:
+    from pathlib import Path
+
+    from app.hr.time_entry import APPROVED_WEEK_MESSAGE, render_overdue, schedule_for, staff_week_url
+
+    when = datetime(2026, 12, 3, 20, 0, tzinfo=timezone.utc)
+    set_clock(when)
+    try:
+        _roster()
+        _save_settings(client)
+        _seed_existing_hours("2026-11-20", "jordan@heart4change.org", "Jordan Lee", 8 * 60)
+        me = client.get("/hr/time/me", headers=_auth(_jordan()))
+        assert me.status_code == 200, me.text
+        body = me.json()
+        overdue = [row["week_ending"] for row in body["overdue_weeks"]]
+        assert overdue == ["2026-11-27"]
+        assert "2026-11-06" not in overdue
+        assert "2026-12-04" not in overdue
+        opened = [row["week_ending"] for row in body["open_weeks"]]
+        assert "2026-11-20" in opened
+        assert "2026-11-06" not in opened
+        chosen = client.get("/hr/time/me?week=2026-11-23", headers=_auth(_jordan()))
+        assert chosen.json()["week"]["week_ending"] == "2026-11-27"
+        assert chosen.json()["week"]["short_label"] == "Nov 23–27, 2026"
+        assert chosen.json()["can_edit"] is True
+        saved = _enter(client, _jordan(), 1, 10, week="2026-11-27")
+        assert saved.status_code == 200, saved.text
+        entered = saved.json()
+        assert entered["late"] is True
+        assert entered["rounded_minutes"] == 75
+        assert entered["submitted_at"]
+        again = client.get("/hr/time/me", headers=_auth(_jordan())).json()
+        assert again["overdue_weeks"] == []
+        assert any(row["week_ending"] == "2026-11-27" and row["late"] for row in again["history"])
+        report = client.get("/hr/time/week?week_ending=2026-11-27", headers=_auth(_melissa()))
+        assert report.status_code == 200, report.text
+        jordan = next(row for row in report.json()["rows"] if row["email"] == "jordan@heart4change.org")
+        assert jordan["status"] == "late"
+        refused = _enter(client, _alice_user(), 2, 0, week="2026-11-27", for_email="jordan@heart4change.org")
+        assert refused.status_code == 422
+        fixed = client.post(
+            "/hr/time/entries",
+            headers=_alice(),
+            json={
+                "week_ending": "2026-11-27",
+                "hours": 2,
+                "minutes": 0,
+                "for_email": "jordan@heart4change.org",
+                "reason": "payroll correction",
+            },
+        )
+        assert fixed.status_code == 200, fixed.text
+        audit = report.json()  # stale
+        fresh = client.get("/hr/time/week?week_ending=2026-11-27", headers=_auth(_melissa())).json()
+        change = fresh["audits"][-1]
+        assert change["before_minutes"] == 70
+        assert change["after_minutes"] == 120
+        assert change["reason"] == "payroll correction"
+        assert change["late"] is True
+        spec = schedule_for(date(2026, 11, 27))
+        _subject, text, html = render_overdue(spec, "Jordan Lee", date(2026, 11, 30))
+        link = staff_week_url(date(2026, 11, 27))
+        assert link == "https://clynotion.com/#time?week=2026-11-23"
+        assert link in text
+        assert link in html
+        page = Path("app/static/index.html").read_text(encoding="utf-8")
+        assert "Overdue weeks" in page
+        assert "Enter hours for " in page
+        assert "#time?week=" in page
+        assert APPROVED_WEEK_MESSAGE
+        _ = audit
+    finally:
         set_clock(None)

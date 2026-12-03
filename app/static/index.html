@@ -1128,6 +1128,8 @@
       </div>
       <p class="meta" id="time-pay-note"></p>
       <p class="warn" id="time-helper"></p>
+      <div id="time-overdue"></div>
+      <div id="time-past"></div>
       <p class="meta" id="time-week-label"></p>
       <div class="time-links" id="time-nav"></div>
       <div id="time-entry-block" class="time-entry">
@@ -1354,14 +1356,14 @@
   <div id="lobby-alert" class="hidden" role="alertdialog" aria-live="assertive" aria-labelledby="lobby-alert-list" aria-hidden="true">
     <div id="lobby-alert-list"></div>
   </div>
-  <script src="/static/credentialing.js?v=0.30.34"></script>
-  <script src="/static/supervision.js?v=0.30.34"></script>
-  <script src="/static/billing.js?v=0.30.34"></script>
+  <script src="/static/credentialing.js?v=0.30.35"></script>
+  <script src="/static/supervision.js?v=0.30.35"></script>
+  <script src="/static/billing.js?v=0.30.35"></script>
   <script src="/static/employee.js?v=0.24.4"></script>
-  <script src="/static/denials.js?v=0.30.34"></script>
+  <script src="/static/denials.js?v=0.30.35"></script>
   <script src="/static/hiring.js?v=0.30.4"></script>
-  <script src="/static/compliance.js?v=0.30.34"></script>
-  <script src="/static/lobby.js?v=0.30.34"></script>
+  <script src="/static/compliance.js?v=0.30.35"></script>
+  <script src="/static/lobby.js?v=0.30.35"></script>
   <script>
     const state = {
       token: null,
@@ -1745,27 +1747,67 @@
         line.className = "due-row";
         const text = document.createElement("span");
         text.className = "due-title";
-        text.textContent = `${row.week_label || shortWeekRange(row.week_ending)}: raw ${row.raw_display}, payable ${row.rounded_display} (${row.decimal_hours})`;
+        text.textContent = `${row.week_label || shortWeekRange(row.week_ending)}: raw ${row.raw_display}, payable ${row.rounded_display} (${row.decimal_hours})${row.late ? " · Late" : ""}`;
         line.appendChild(text);
         root.appendChild(line);
       });
     }
 
+    let timeWeekEnding = "";
+
+    function renderWeekChoices(host, weeks, emptyText, buttonText) {
+      if (!host) return;
+      host.innerHTML = "";
+      if (!weeks || !weeks.length) {
+        if (!emptyText) return;
+        const note = document.createElement("p");
+        note.className = "meta";
+        note.textContent = emptyText;
+        host.appendChild(note);
+        return;
+      }
+      const title = document.createElement("h3");
+      title.textContent = host.id === "time-overdue" ? "Overdue weeks" : "Past weeks";
+      host.appendChild(title);
+      weeks.forEach((week) => {
+        const row = document.createElement("p");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "ghost";
+        button.textContent = buttonText(week);
+        button.addEventListener("click", () => {
+          window.location.hash = "#time?week=" + encodeURIComponent(week.week_start);
+        });
+        row.appendChild(button);
+        host.appendChild(row);
+      });
+    }
+
     async function openTime() {
       show("time-panel");
-      window.history.replaceState({}, "", "/#time");
+      const route = hashRoute();
+      const requested = route.path === "time" ? (route.params.get("week") || "") : "";
+      const next = requested ? "#time?week=" + encodeURIComponent(requested) : "#time";
+      if ((window.location.hash || "") !== next) {
+        window.history.replaceState({}, "", "/" + next);
+      }
       setStatus($("time-status"), "Loading…");
       try {
-        const data = await api("/hr/time/me");
+        const data = await api("/hr/time/me" + (requested ? "?week=" + encodeURIComponent(requested) : ""));
+        renderWeekChoices($("time-overdue"), data.overdue_weeks || [], "", (week) => "Enter hours for " + week.short_label);
+        renderWeekChoices($("time-past"), data.open_weeks || [], "", (week) => week.short_label + (week.status === "missing" ? "" : " · " + week.status));
         $("time-pay-note").textContent = data.pay_week_note || "";
         $("time-helper").textContent = data.helper_text || "";
         const week = data.week || {};
+        timeWeekEnding = week.week_ending || "";
         const weekRange = week.short_label || shortWeekRange(week.week_ending);
-        const weekState = week.closed
-          ? (week.lock_message || "Locked — this week is closed.")
-          : (week.locked ? "Locked." : "Open for entries.");
+        const weekState = data.edit_message
+          || (week.closed
+            ? (week.lock_message || "Locked — this week is closed.")
+            : (week.locked ? "Locked." : "Open for entries."));
+        const heading = data.viewing_current ? "This week: " : "Week of ";
         $("time-week-label").textContent = weekRange
-          ? `This week: ${weekRange}. Deadline ${week.deadline_label}. ${weekState}`
+          ? `${heading}${weekRange}. Deadline ${week.deadline_label}. ${weekState}`
           : "";
         const nav = $("time-nav");
         nav.innerHTML = "";
@@ -1817,11 +1859,12 @@
           $("btn-time-save").textContent = editable ? "Save hours" : "Locked";
           setStatus(
             $("time-status"),
-            week.closed
-              ? (week.lock_message || "Locked — this week is closed.")
-              : (editable
-                ? (entry ? "Submitted. You can still edit before the cutoff." : "Missing. Enter hours and minutes, then save.")
-                : "Read-only. This week is past the cutoff. Ask Melissa if a correction is needed."),
+            data.edit_message
+              || (week.closed
+                ? (week.lock_message || "Locked — this week is closed.")
+                : (editable
+                  ? (entry ? (entry.late ? "Submitted late. You can still edit before this week is approved." : "Submitted. You can still edit before the cutoff.") : "Missing. Enter hours and minutes, then save.")
+                  : "Read-only. This week is past the cutoff. Ask Melissa if a correction is needed.")),
             "ok",
           );
         }
@@ -1846,10 +1889,9 @@
       }
       setStatus($("time-status"), "Saving…");
       try {
-        const me = await api("/hr/time/me");
         const saved = await api("/hr/time/entries", {
           method: "POST",
-          json: { week_ending: me.week.week_ending, hours, minutes },
+          json: { week_ending: timeWeekEnding, hours, minutes },
         });
         await openTime();
         setStatus($("time-status"), `Saved. Payable ${saved.rounded_display} (${saved.decimal_hours}).`, "ok");
@@ -1900,7 +1942,7 @@
         title.style.flex = "1";
         title.textContent = row.status === "missing"
           ? `${row.display_name} — missing`
-          : `${row.display_name} — raw ${row.raw_display}, payable ${row.rounded_display} (${row.decimal_hours})`;
+          : `${row.display_name} — raw ${row.raw_display}, payable ${row.rounded_display} (${row.decimal_hours})${row.status === "late" ? " · late" : ""}`;
         wrap.appendChild(title);
         if (data.can_correct && !data.closed) {
           const hours = document.createElement("input");
@@ -1910,7 +1952,7 @@
           hours.step = "1";
           hours.placeholder = "Hours";
           hours.className = "time-mini";
-          hours.value = row.status === "submitted" ? String(Math.floor(row.raw_minutes / 60)) : "";
+          hours.value = row.status !== "missing" && row.raw_minutes != null ? String(Math.floor(row.raw_minutes / 60)) : "";
           const minutes = document.createElement("input");
           minutes.type = "number";
           minutes.min = "0";
@@ -1918,11 +1960,15 @@
           minutes.step = "1";
           minutes.placeholder = "Min";
           minutes.className = "time-mini";
-          minutes.value = row.status === "submitted" ? String(row.raw_minutes % 60) : "";
+          minutes.value = row.status !== "missing" && row.raw_minutes != null ? String(row.raw_minutes % 60) : "";
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "primary";
-          btn.textContent = row.status === "submitted" ? "Correct" : "Enter missing";
+          btn.textContent = row.status === "missing" ? "Enter missing" : "Correct";
+          const reason = document.createElement("input");
+          reason.type = "text";
+          reason.placeholder = "Reason for a past week";
+          reason.className = "time-mini";
           btn.onclick = async () => {
             if (hours.value.trim() === "" || minutes.value.trim() === "") {
               setStatus($("time-admin-status"), "Enter hours and minutes. Use 0 and 0 for an explicit zero.", "error");
@@ -1932,7 +1978,7 @@
               if (row.submission_id) {
                 await api(`/hr/time/entries/${row.submission_id}`, {
                   method: "PATCH",
-                  json: { hours: Number(hours.value), minutes: Number(minutes.value) },
+                  json: { hours: Number(hours.value), minutes: Number(minutes.value), reason: reason.value },
                 });
               } else {
                 await api("/hr/time/entries", {
@@ -1942,6 +1988,7 @@
                     hours: Number(hours.value),
                     minutes: Number(minutes.value),
                     for_email: row.email,
+                    reason: reason.value,
                   },
                 });
               }
@@ -1953,6 +2000,7 @@
           };
           wrap.appendChild(hours);
           wrap.appendChild(minutes);
+          wrap.appendChild(reason);
           wrap.appendChild(btn);
         }
         root.appendChild(wrap);
@@ -2637,6 +2685,10 @@
           return;
         }
         if (access.landing === "time") {
+          if (hashRoute().path === "time") {
+            await openTime();
+            return;
+          }
           await enterHome();
           return;
         }
