@@ -466,7 +466,7 @@ def _access_token() -> str:
         from google.auth.transport.requests import Request
     except Exception as exc:
         _log_stage("library", str(exc))
-        raise BackupError("library", "keyless credentials are not available") from exc
+        raise BackupError("library", _redact(str(exc)) or "keyless credentials are not available") from exc
 
     class _FlySupplier(identity_pool.SubjectTokenSupplier):
         def get_subject_token(self, context: Any, request: Any) -> str:
