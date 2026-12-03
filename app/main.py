@@ -106,6 +106,9 @@ app.include_router(billing_router)
 app.include_router(denials_router)
 app.include_router(hiring_router)
 app.include_router(compliance_router)
+from app.lobby.routes import router as lobby_router
+
+app.include_router(lobby_router)
 app.middleware("http")(access_middleware)
 
 
@@ -1267,4 +1270,8 @@ def clynotion_ui() -> FileResponse:
 
 
 if _STATIC.is_dir():
+    @app.get("/kiosk")
+    def kiosk_page() -> FileResponse:
+        return FileResponse(_STATIC / "kiosk.html")
+
     app.mount("/static", StaticFiles(directory=str(_STATIC)), name="static")

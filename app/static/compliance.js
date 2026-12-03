@@ -941,6 +941,7 @@
     });
     root.appendChild(restoreButton);
     root.appendChild(restoreResult);
+    if (window.clyLobby && window.clyLobby.renderSettings) window.clyLobby.renderSettings();
   }
 
   const screeningHome = $("btn-screening-home");

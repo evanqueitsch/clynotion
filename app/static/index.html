@@ -271,6 +271,23 @@
     }
     #idle-warning p { margin: 0 0 0.7rem; font-weight: 600; }
     #idle-warning button { background: var(--accent); color: #fff; }
+    #lobby-alert {
+      position: fixed;
+      bottom: 0.75rem;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 1000;
+      width: min(36rem, calc(100vw - 1.5rem));
+      margin: 0;
+      padding: 0.9rem 1rem;
+      background: #e7f5ef;
+      border: 1px solid #0f6e56;
+      color: var(--accent-ink);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+    }
+    #lobby-alert p { margin: 0 0 0.7rem; font-weight: 600; }
+    #lobby-alert button { margin-right: 0.4rem; }
     .check-row { display: flex; gap: 0.55rem; align-items: flex-start; margin: 0.35rem 0; }
     .check-row input { width: auto; margin: 0.15rem 0 0; }
     .time-links { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0.35rem 0 0.85rem; }
@@ -707,6 +724,7 @@
       <div class="topbar-user hidden" id="topbar-user">
         <span class="who" id="signed-in-as"></span>
         <span class="meta" id="idle-note">Signs out after 15 minutes of inactivity.</span>
+        <button id="btn-top-lobby" class="ghost hidden" type="button">Sessions</button>
         <button id="btn-top-settings" class="ghost hidden" type="button">Settings</button>
         <button id="btn-top-roles" class="primary" type="button">Roles &amp; access</button>
         <button id="btn-logout" type="button">Sign out</button>
@@ -925,6 +943,7 @@
       <div id="settings-retention"></div>
       <div id="settings-audit"></div>
       <div id="settings-compliance"></div>
+      <div id="settings-lobby"></div>
     </section>
 
     <section id="billing-panel" class="panel hidden">
@@ -1307,19 +1326,41 @@
       <p class="status" id="review-status"></p>
     </section>
 
+    <section id="lobby-panel" class="panel hidden">
+      <div class="session-head" style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;margin-bottom:0.85rem;">
+        <h2 style="margin:0;">Sessions</h2>
+        <button class="ghost" id="btn-lobby-home" type="button" style="padding:0.45rem 0.9rem;font-size:0.85rem;">Clynotion home</button>
+      </div>
+      <p class="status" id="lobby-status"></p>
+      <div id="lobby-root"></div>
+    </section>
+    <section id="lobby-audit-panel" class="panel hidden">
+      <div class="session-head" style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;margin-bottom:0.85rem;">
+        <h2 style="margin:0;">Session audit</h2>
+        <button class="ghost" id="btn-lobby-audit-home" type="button" style="padding:0.45rem 0.9rem;font-size:0.85rem;">Clynotion home</button>
+      </div>
+      <p class="status" id="lobby-audit-status"></p>
+      <div id="lobby-audit-root"></div>
+    </section>
     <footer>Clynotion</footer>
   </main>
   <div id="idle-warning" class="hidden" role="alertdialog" aria-live="assertive" aria-modal="true" aria-labelledby="idle-warning-text" aria-hidden="true">
     <p id="idle-warning-text">You will be signed out in about a minute unless you continue.</p>
     <button id="idle-stay" type="button">Stay signed in</button>
   </div>
-  <script src="/static/credentialing.js?v=0.30.30"></script>
-  <script src="/static/supervision.js?v=0.30.30"></script>
-  <script src="/static/billing.js?v=0.30.30"></script>
+  <div id="lobby-alert" class="hidden" role="alertdialog" aria-live="assertive" aria-labelledby="lobby-alert-text" aria-hidden="true">
+    <p id="lobby-alert-text"></p>
+    <button id="lobby-start" type="button" class="primary">Start session</button>
+    <button id="lobby-later" type="button" class="ghost">Start later</button>
+  </div>
+  <script src="/static/credentialing.js?v=0.30.31"></script>
+  <script src="/static/supervision.js?v=0.30.31"></script>
+  <script src="/static/billing.js?v=0.30.31"></script>
   <script src="/static/employee.js?v=0.24.4"></script>
-  <script src="/static/denials.js?v=0.30.30"></script>
+  <script src="/static/denials.js?v=0.30.31"></script>
   <script src="/static/hiring.js?v=0.30.4"></script>
-  <script src="/static/compliance.js?v=0.30.30"></script>
+  <script src="/static/compliance.js?v=0.30.31"></script>
+  <script src="/static/lobby.js?v=0.30.31"></script>
   <script>
     const state = {
       token: null,
@@ -1572,6 +1613,7 @@
         if (who) who.textContent = me.email || me.username || "Signed in";
         if (bar) bar.classList.remove("hidden");
         armIdle();
+        if (window.clyLobby && window.clyLobby.onAuth) window.clyLobby.onAuth(true);
         api("/auth/session").then((policy) => {
           if (!policy) return;
           sessionPolicy = policy;
@@ -1582,6 +1624,7 @@
         if (who) who.textContent = "";
         if (bar) bar.classList.add("hidden");
         clearIdle();
+        if (window.clyLobby && window.clyLobby.onAuth) window.clyLobby.onAuth(false);
       }
     }
 
@@ -2689,7 +2732,7 @@
     }
 
     function show(panel) {
-      ["auth-panel", "no-access-panel", "access-panel", "home-panel", "capture-panel", "review-panel", "comply-panel", "ingest-panel", "intake-panel", "eligibility-panel", "onboarding-panel", "credentialing-panel", "billing-panel", "denials-panel", "settings-panel", "hiring-panel", "screening-panel", "audit-panel", "employee-panel", "employees-panel", "time-panel", "time-admin-panel", "time-settings-panel", "time-self-test-panel"].forEach((id) => {
+      ["auth-panel", "no-access-panel", "access-panel", "home-panel", "capture-panel", "review-panel", "comply-panel", "ingest-panel", "intake-panel", "eligibility-panel", "onboarding-panel", "credentialing-panel", "billing-panel", "denials-panel", "settings-panel", "hiring-panel", "screening-panel", "audit-panel", "employee-panel", "employees-panel", "time-panel", "time-admin-panel", "time-settings-panel", "time-self-test-panel", "lobby-panel", "lobby-audit-panel"].forEach((id) => {
         $(id).classList.toggle("hidden", id !== panel);
       });
       document.body.classList.toggle("credentialing-open", panel === "credentialing-panel");
@@ -4505,6 +4548,8 @@
       else if (route.path === "screening") openScreening();
       else if (route.path === "audit-log") openAuditLog();
       else if (route.path === "hiring") openHiring();
+      else if (route.path === "lobby") { if (window.clyLobby) window.clyLobby.openMine(); }
+      else if (route.path === "lobby-audit") { if (window.clyLobby) window.clyLobby.openAudit(); }
       else if (route.path === "onboarding") openOnboarding();
       else if (route.path === "supervision" || route.path === "clynotion") openSupervision();
       else if (!route.path) enterHome();

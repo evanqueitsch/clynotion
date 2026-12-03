@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Check in</title>
+  <style>
+    :root { --ink: #1a2421; --accent: #0f6e56; --line: #c5d0cb; --paper: #f3f6f4; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; font-family: "IBM Plex Sans", sans-serif;
+      background: linear-gradient(165deg, #e7f5ef, var(--paper));
+      color: var(--ink); display: flex; align-items: center; justify-content: center; padding: 1.25rem;
+    }
+    main { width: min(40rem, 100%); background: #fff; border-radius: 20px; padding: 1.5rem; box-shadow: 0 18px 50px rgba(26,36,33,.12); }
+    h1 { font-size: clamp(2rem, 6vw, 2.8rem); margin: 0 0 0.4rem; color: var(--accent); }
+    p { font-size: 1.15rem; }
+    label { display: block; font-size: 1.05rem; margin: 0.8rem 0 0.3rem; }
+    input {
+      width: 100%; font-size: 1.4rem; padding: 0.85rem 0.9rem; border-radius: 12px; border: 1px solid var(--line);
+    }
+    button {
+      margin-top: 1.1rem; width: 100%; font-size: 1.3rem; padding: 0.9rem; border: 0; border-radius: 999px;
+      background: var(--accent); color: #fff; font-weight: 700;
+    }
+    .thanks { font-size: 1.6rem; line-height: 1.35; }
+    .pair { margin-top: 1rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Heart 4 Change</h1>
+    <div id="form-wrap">
+      <p>Check in for your visit.</p>
+      <form id="checkin" autocomplete="off">
+        <label for="first">First name</label>
+        <input id="first" name="lobby-first" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+        <label for="last">Last name</label>
+        <input id="last" name="lobby-last" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+        <label for="dob">Date of birth</label>
+        <input id="dob" name="lobby-dob" autocomplete="off" inputmode="numeric" placeholder="MM/DD/YYYY" />
+        <button type="submit">Check in</button>
+      </form>
+      <p id="form-error"></p>
+    </div>
+    <div id="thanks" class="thanks" hidden>Thanks, you're checked in. Please have a seat.</div>
+    <form id="pair" class="pair" hidden autocomplete="off">
+      <p>Enter the pairing code from Settings.</p>
+      <input id="code" autocomplete="off" autocapitalize="characters" />
+      <button type="submit">Pair this iPad</button>
+      <p id="pair-error"></p>
+    </form>
+  </main>
+  <script>
+    const form = document.getElementById("checkin");
+    const thanks = document.getElementById("thanks");
+    const pair = document.getElementById("pair");
+    let idleTimer = 0;
+    function clearForm() {
+      form.reset();
+    }
+    function armIdle() {
+      window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(clearForm, 60000);
+    }
+    ["input", "change"].forEach((name) => form.addEventListener(name, armIdle));
+    async function post(path, body) {
+      const res = await fetch(path, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        credentials: "include",
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Try again.");
+      return data;
+    }
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const body = {first: form.first.value, last: form.last.value, dob: form.dob.value};
+      clearForm();
+      try {
+        const data = await post("/kiosk/check-in", body);
+        thanks.hidden = false;
+        thanks.textContent = data.message || "Thanks, you're checked in. Please have a seat.";
+        form.parentElement.hidden = true;
+      } catch (error) {
+        if (String(error.message).indexOf("paired") >= 0) {
+          form.parentElement.hidden = true;
+          pair.hidden = false;
+        } else {
+          document.getElementById("form-error").textContent = error.message;
+        }
+      }
+    });
+    pair.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      try {
+        await post("/kiosk/pair", {code: document.getElementById("code").value});
+        pair.hidden = true;
+        form.parentElement.hidden = false;
+        document.getElementById("pair-error").textContent = "";
+      } catch (error) {
+        document.getElementById("pair-error").textContent = error.message;
+      }
+    });
+  </script>
+</body>
+</html>

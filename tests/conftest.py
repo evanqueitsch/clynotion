@@ -28,6 +28,7 @@ os.environ["ATTUNE_DENIALS_PERSISTENCE"] = "memory"
 os.environ.pop("DENIALS_FERNET_KEY", None)
 os.environ["ATTUNE_ONBOARDING_PERSISTENCE"] = "memory"
 os.environ["ATTUNE_COMPLIANCE_PERSISTENCE"] = "memory"
+os.environ["ATTUNE_LOBBY_PERSISTENCE"] = "memory"
 os.environ.pop("SAM_API_KEY", None)
 os.environ.pop("ATTUNE_COMPLIANCE_DATA_PATH", None)
 os.environ["ATTUNE_ONBOARDING_FILES_PATH"] = tempfile.mkdtemp(prefix="clynotion-hiring-")
@@ -63,6 +64,9 @@ def _reset_clinician_store():
     from app.denials.store import denials_store
 
     denials_store.reset()
+    from app.lobby.store import lobby_store
+
+    lobby_store.reset()
     from app.hiring.engine import hiring
     from app.hiring.mailer import clear_capture_for_tests
 
