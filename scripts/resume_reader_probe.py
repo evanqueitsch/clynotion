@@ -78,7 +78,7 @@ def main() -> None:
     print("project", project)
     print("location", "global")
     print("gemini_model_override", override or "unset")
-    print("auth", "service_account_key")
+    print("auth", "wif")
     before_blob, before_files, before_counts = _snapshot()
     print("count_before", json.dumps(before_counts))
     print("files_before", before_files)
