@@ -313,15 +313,21 @@ def test_every_offer_field_round_trips() -> None:
     assert updated.json()["fields"]["candidate_credentials"] == "MYCRED"
 
 
-def test_unconfigured_resume_is_stored_without_a_network_call(monkeypatch) -> None:
+def test_keyless_failure_stores_the_resume_without_a_vertex_call(monkeypatch) -> None:
+    from app.backups import BackupError
+
     monkeypatch.setenv("ATTUNE_RESUME_LLM", "gemini")
     monkeypatch.delenv("GOOGLE_SA_JSON", raising=False)
     monkeypatch.delenv("GOOGLE_DRIVE_SA_JSON", raising=False)
 
-    def explode(*_args, **_kwargs):
-        raise AssertionError("resume reading contacted the network")
+    def fail(*_args, **_kwargs):
+        raise BackupError("oidc", "socket down")
 
-    monkeypatch.setattr("httpx.post", explode)
+    def explode(*_args, **_kwargs):
+        raise AssertionError("resume reading contacted Vertex")
+
+    monkeypatch.setattr("app.backups._access_token", fail)
+    monkeypatch.setattr("app.hiring.resume.httpx.post", explode)
     payload = b"Jordan Example\nPersonal email: jordan.example@example.com\n"
     import time
 
@@ -334,7 +340,7 @@ def test_unconfigured_resume_is_stored_without_a_network_call(monkeypatch) -> No
     assert time.perf_counter() - started < 1
     assert uploaded.status_code == 200, uploaded.text
     body = uploaded.json()
-    assert body["warning"] == "Resume reading is not configured."
+    assert body["warning"] == "The resume could not be read."
     assert body["fields"]["candidate_full_name"] == ""
     created = client.post(
         "/hiring/offers",
@@ -537,6 +543,35 @@ def test_permission_error_does_not_try_another_model(monkeypatch, caplog) -> Non
     clear_model_cache()
 
 
+def test_gemini_token_uses_keyless_backup_identity(monkeypatch) -> None:
+    from app.hiring.resume import _account_identity, _gemini_token
+
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.delenv("ATTUNE_BACKUP_IMPERSONATION_URL", raising=False)
+    monkeypatch.setenv(
+        "GOOGLE_SA_JSON",
+        '{"client_email":"drive@attune-clynotion.iam.gserviceaccount.com","private_key":"SECRET-KEY-MATERIAL","project_id":"other-project"}',
+    )
+    seen: dict[str, list[str]] = {}
+
+    def fake(scopes=None):
+        seen["scopes"] = list(scopes or [])
+        return "wif-token"
+
+    monkeypatch.setattr("app.backups._access_token", fake)
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("the service-account key was used")
+
+    monkeypatch.setattr("app.hiring.resume.httpx.post", refuse)
+    assert _gemini_token() == "wif-token"
+    assert seen["scopes"] == ["https://www.googleapis.com/auth/cloud-platform"]
+    project, email = _account_identity()
+    assert project == "attune-clynotion"
+    assert email == "clynotion-backup@attune-clynotion.iam.gserviceaccount.com"
+    assert "SECRET-KEY-MATERIAL" not in email
+
+
 def test_default_is_gemini_35_on_global_unless_override(monkeypatch) -> None:
     from app.hiring.resume import clear_model_cache
 
@@ -623,7 +658,7 @@ def test_resume_reader_health_reports_attempts(monkeypatch) -> None:
     assert report["extract_probe"]["fields"]["candidate_credentials"] == "MA, LPC-Candidate"
     assert report["extract_probe"]["raw_text"] == ""
     assert report["project_id"] == "attune-clynotion"
-    assert report["service_account"] == "sa@attune-clynotion.iam.gserviceaccount.com"
+    assert report["service_account"] == "clynotion-backup@attune-clynotion.iam.gserviceaccount.com"
     assert "private_key" not in json.dumps(report)
     assert len(report["model_lists"]) == 2
     assert report["model_lists"][0]["http_status"] == 200

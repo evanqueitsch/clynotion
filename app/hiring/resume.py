@@ -1,8 +1,8 @@
 """Read a resume into offer fields.
 
-Production calls Vertex Gemini on the Google Cloud project. Tests and mock
-mode stay on this machine. Values that are not in the resume text are dropped,
-and nothing from the resume is written to logs.
+Production calls Vertex Gemini with the same keyless Fly identity as backups.
+Tests and mock mode stay on this machine. Values that are not in the resume
+text are dropped, and nothing from the resume is written to logs.
 """
 
 from __future__ import annotations
@@ -119,26 +119,10 @@ def resume_mime(data: bytes, filename: str = "") -> str:
     return "text/plain"
 
 
-def resume_secret() -> str:
-    """GOOGLE_SA_JSON wins. GOOGLE_DRIVE_SA_JSON is the fallback so one key can read resumes."""
-    return (os.environ.get("GOOGLE_SA_JSON") or os.environ.get("GOOGLE_DRIVE_SA_JSON") or "").strip()
-
-
 def resume_configured() -> bool:
-    """True only when a service-account key and a Cloud project are present. No network."""
-    raw = resume_secret()
-    if not raw:
-        return False
-    try:
-        data = json.loads(raw) if raw.lstrip().startswith("{") else json.loads(
-            __import__("pathlib").Path(raw).read_text(encoding="utf-8")
-        )
-    except Exception:
-        return False
-    if not isinstance(data, dict) or not data.get("client_email") or not data.get("private_key"):
-        return False
-    project = (os.environ.get("GOOGLE_CLOUD_PROJECT") or str(data.get("project_id") or "")).strip()
-    return bool(project)
+    """True when keyless Vertex impersonation has a project and an account. No network and no key."""
+    project, email = _account_identity()
+    return bool(project and email)
 
 
 def read_resume(data: bytes, filename: str = "") -> dict[str, str]:
@@ -663,8 +647,7 @@ def _generate(project: str, location: str, model: str, token: str, text: str) ->
 
 
 def _gemini_project() -> str:
-    account = _service_account()
-    project = (os.environ.get("GOOGLE_CLOUD_PROJECT") or str(account.get("project_id") or "")).strip()
+    project, _email = _account_identity()
     if not project:
         raise ResumeReadError("Resume reading is not configured.", stage="not_configured")
     return project
@@ -674,62 +657,29 @@ def _gemini_target() -> tuple[str, str, str]:
     return _gemini_project(), "global", (os.environ.get("GEMINI_MODEL") or DEFAULT_MODEL).strip() or DEFAULT_MODEL
 
 
-def _service_account() -> dict[str, Any]:
-    import json
-    from pathlib import Path
+def _account_identity() -> tuple[str, str]:
+    """Project and the impersonated account. Does not read a service-account key."""
+    from app.backups import DEFAULT_IMPERSONATION_URL, ENV_IMPERSONATION_URL, _config
 
-    raw = resume_secret()
-    if not raw:
-        raise ResumeReadError("Resume reading is not configured.")
-    try:
-        data = json.loads(raw) if raw.lstrip().startswith("{") else json.loads(Path(raw).read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise ResumeReadError("Resume reading is not configured.") from exc
-    if not isinstance(data, dict) or not data.get("client_email") or not data.get("private_key"):
-        raise ResumeReadError("Resume reading is not configured.")
-    return data
+    url = _config(ENV_IMPERSONATION_URL, DEFAULT_IMPERSONATION_URL)
+    email = ""
+    marker = "serviceAccounts/"
+    if marker in url:
+        email = url.split(marker, 1)[1].split(":", 1)[0].split("/", 1)[0].strip()
+    project = (os.environ.get("GOOGLE_CLOUD_PROJECT") or "attune-clynotion").strip()
+    return project, email
 
 
 def _gemini_token() -> str:
-    import jwt
+    from app.backups import BackupError, _access_token
 
-    account = _service_account()
-    now = int(time.time())
-    assertion = jwt.encode(
-        {
-            "iss": str(account["client_email"]),
-            "scope": VERTEX_SCOPE,
-            "aud": "https://oauth2.googleapis.com/token",
-            "iat": now,
-            "exp": now + 3600,
-        },
-        str(account["private_key"]),
-        algorithm="RS256",
-    )
+    _project, email = _account_identity()
+    print(f"resume_llm auth=wif identity={email}", flush=True)
     try:
-        response = httpx.post(
-            "https://oauth2.googleapis.com/token",
-            data={"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": assertion},
-            timeout=15.0,
-        )
-    except httpx.HTTPError as exc:
-        _log_failure(stage="token", exc=exc)
-        raise ResumeReadError("The resume could not be read.", stage="token") from exc
-    if response.status_code >= 400:
-        info = _google_error(response)
-        _log_failure(stage="token", **info)
-        raise ResumeReadError(
-            "The resume could not be read.",
-            stage="token",
-            http_status=int(info["http_status"] or 0),
-            google_status=str(info["google_status"]),
-            reason=str(info["reason"]),
-        )
-    token = str((response.json() or {}).get("access_token") or "")
-    if not token:
-        _log_failure(stage="token", http_status=response.status_code)
-        raise ResumeReadError("The resume could not be read.", stage="token", http_status=response.status_code)
-    return token
+        return _access_token([VERTEX_SCOPE])
+    except BackupError as exc:
+        _log_failure(stage=exc.stage or "token", message=exc.detail)
+        raise ResumeReadError("The resume could not be read.", stage=exc.stage or "token") from exc
 
 
 def _google_error(response: Any) -> dict[str, Any]:
@@ -768,15 +718,6 @@ def _public_snippet(value: str, limit: int = 500) -> str:
     text = re.sub(r'("private_key"\s*:\s*")[^"]*"', r'\1[redacted]"', text)
     text = " ".join(text.split())
     return text[:limit]
-
-
-def _account_identity() -> tuple[str, str]:
-    try:
-        account = _service_account()
-    except ResumeReadError:
-        return "", ""
-    project = (os.environ.get("GOOGLE_CLOUD_PROJECT") or str(account.get("project_id") or "")).strip()
-    return project, str(account.get("client_email") or "")
 
 
 def _sanitize(value: str) -> str:
