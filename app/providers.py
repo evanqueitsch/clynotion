@@ -566,9 +566,9 @@ class OpenAILlmExtractor(LlmExtractor):
         return self._complete(COUPLES_SYSTEM, f"TRANSCRIPT:\n{transcript}")
 
 
-# gemini-2.5-flash is the model already used for H4C resume reading on Vertex.
-# It supports JSON output with thinking turned off, so the reply stays one schema object.
-GEMINI_SUPERVISION_MODEL = "gemini-2.5-flash"
+# gemini-2.5-flash returned HTTP 404 on this project's global endpoint.
+# gemini-3.5-flash is the current flash model served there, with JSON output.
+GEMINI_SUPERVISION_MODEL = "gemini-3.5-flash"
 VERTEX_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 
 
@@ -601,6 +601,11 @@ class GeminiLlmExtractor(LlmExtractor):
             f"{host}/v1/projects/{self._project}/locations/{self._location}"
             f"/publishers/google/models/{self._model}:generateContent"
         )
+        thinking = (
+            {"thinkingBudget": 0}
+            if self._model.startswith("gemini-2.")
+            else {"thinkingLevel": "LOW"}
+        )
         body = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user + "\n\nReturn ONLY valid JSON."}]}],
@@ -608,7 +613,7 @@ class GeminiLlmExtractor(LlmExtractor):
                 "temperature": 0,
                 "maxOutputTokens": max_tokens,
                 "responseMimeType": "application/json",
-                "thinkingConfig": {"thinkingBudget": 0},
+                "thinkingConfig": thinking,
             },
         }
         import httpx
