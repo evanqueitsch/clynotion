@@ -475,7 +475,7 @@ def test_not_found_model_falls_back_and_logs_without_resume_text(monkeypatch, ca
 
     def fake_post(url: str, **_kwargs):
         calls.append(url)
-        if "/locations/global/" in url and "/models/gemini-3-flash:" in url:
+        if "/locations/global/" in url and "/models/gemini-3.5-flash:" in url:
             return _VertexResponse(
                 404,
                 {"error": {"code": 404, "status": "NOT_FOUND", "message": "model was not found", "details": [{"reason": "NOT_FOUND"}]}},
@@ -491,7 +491,8 @@ def test_not_found_model_falls_back_and_logs_without_resume_text(monkeypatch, ca
     fields = read_resume(RESUME, "jordan.txt")
     assert fields["candidate_full_name"] == "Jordan Example"
     assert calls[0].startswith("https://aiplatform.googleapis.com/v1/projects/attune-clynotion/locations/global/")
-    assert "/models/gemini-3-flash:" in calls[0]
+    assert "/models/gemini-3.5-flash:" in calls[0]
+    assert "gemini-2.5-flash" not in calls[0]
     assert "resume_read_failed" in caplog.text
     assert "http_status=404" in caplog.text
     assert "jordan.example@example.com" not in caplog.text
@@ -532,6 +533,53 @@ def test_permission_error_does_not_try_another_model(monkeypatch, caplog) -> Non
     assert "jordan.example@example.com" not in caplog.text
     assert calls[0].startswith("https://aiplatform.googleapis.com/")
     assert "/locations/global/" in calls[0]
+    assert "/models/gemini-3.5-flash:" in calls[0]
+    clear_model_cache()
+
+
+def test_default_is_gemini_35_on_global_unless_override(monkeypatch) -> None:
+    from app.hiring.resume import clear_model_cache
+
+    clear_model_cache()
+    monkeypatch.setenv("ATTUNE_RESUME_LLM", "gemini")
+    monkeypatch.setenv(
+        "GOOGLE_SA_JSON",
+        '{"client_email":"sa@attune-clynotion.iam.gserviceaccount.com","private_key":"unused","project_id":"attune-clynotion"}',
+    )
+    monkeypatch.setattr("app.hiring.resume._gemini_token", lambda: "token")
+    monkeypatch.setattr(
+        "app.hiring.resume.httpx.get",
+        lambda *_args, **_kwargs: _VertexResponse(
+            200,
+            {
+                "publisherModels": [
+                    {"name": "publishers/google/models/gemini-2.5-flash"},
+                    {"name": "publishers/google/models/gemini-3.8-flash"},
+                ]
+            },
+        ),
+    )
+    calls: list[str] = []
+
+    def fake_post(url: str, **_kwargs):
+        calls.append(url)
+        return _VertexResponse(
+            200,
+            {"candidates": [{"content": {"parts": [{"text": '{"candidate_full_name":"Jordan Example","personal_email":"jordan.example@example.com"}'}]}}]},
+        )
+
+    monkeypatch.setattr("app.hiring.resume.httpx.post", fake_post)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    read_resume(RESUME, "jordan.txt")
+    assert "/models/gemini-3.5-flash:" in calls[0]
+    assert "/locations/global/" in calls[0]
+    assert all("gemini-2.5-flash" not in url for url in calls)
+    clear_model_cache()
+    calls.clear()
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3-flash")
+    read_resume(RESUME, "jordan.txt")
+    assert "/models/gemini-3-flash:" in calls[0]
+    assert "gemini-2.5-flash" not in calls[0]
     clear_model_cache()
 
 
@@ -554,7 +602,7 @@ def test_resume_reader_health_reports_attempts(monkeypatch) -> None:
     )
 
     def fake_post(url: str, **kwargs):
-        if "/models/gemini-3-flash:" in url and "/locations/global/" in url:
+        if "/models/gemini-3.5-flash:" in url and "/locations/global/" in url:
             return _VertexResponse(404, {"error": {"code": 404, "status": "NOT_FOUND", "message": "missing"}})
         config = kwargs["json"]["generationConfig"]
         assert config["maxOutputTokens"] >= 2048
@@ -567,7 +615,7 @@ def test_resume_reader_health_reports_attempts(monkeypatch) -> None:
     monkeypatch.setattr("app.hiring.resume.httpx.post", fake_post)
     report = reader_health()
     assert report["ok"] is True
-    assert report["chosen_model"] == "gemini-3.1-flash"
+    assert report["chosen_model"] == "gemini-3-flash"
     assert report["location"] == "global"
     assert report["extract_probe"]["ok"] is True
     assert report["extract_probe"]["stage"] == "grounded"
@@ -582,8 +630,8 @@ def test_resume_reader_health_reports_attempts(monkeypatch) -> None:
     assert "gemini-3-flash" in report["model_lists"][0]["model_ids"]
     assert report["first_attempt"]["http_status"] == 404
     assert "missing" in report["first_attempt"]["body"]
-    assert report["attempts"][0] == {"model": "gemini-3-flash", "location": "global", "status": 404}
-    assert report["attempts"][1]["model"] == "gemini-3.1-flash"
+    assert report["attempts"][0] == {"model": "gemini-3.5-flash", "location": "global", "status": 404}
+    assert report["attempts"][1]["model"] == "gemini-3-flash"
     assert report["attempts"][1]["status"] == 200
     clear_model_cache()
 
@@ -693,7 +741,7 @@ def test_upload_uses_the_cached_global_flash_model(monkeypatch) -> None:
     for url, body in posts:
         assert url == (
             "https://aiplatform.googleapis.com/v1/projects/attune-clynotion/locations/global"
-            "/publishers/google/models/gemini-3.8-flash:generateContent"
+            "/publishers/google/models/gemini-3.5-flash:generateContent"
         )
         assert "us-central1" not in url
         assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
@@ -727,7 +775,7 @@ def test_extract_probe_reports_parse_failure_without_a_secret(monkeypatch) -> No
     )
     report = reader_health()
     assert report["ok"] is True
-    assert report["chosen_model"] == "gemini-3.8-flash"
+    assert report["chosen_model"] == "gemini-3.5-flash"
     assert report["location"] == "global"
     probe = report["extract_probe"]
     assert probe["ok"] is False

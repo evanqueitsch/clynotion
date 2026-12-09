@@ -22,8 +22,8 @@ import httpx
 logger = logging.getLogger("app.hiring.resume")
 
 MAX_RESUME_BYTES = 10 * 1024 * 1024
-DEFAULT_MODEL = "gemini-2.5-flash"
-FLASH_VARIANTS = ("gemini-3-flash", "gemini-3.1-flash", "gemini-3-flash-001", "gemini-2.5-flash")
+DEFAULT_MODEL = "gemini-3.5-flash"
+FLASH_VARIANTS = ("gemini-3.5-flash", "gemini-3-flash", "gemini-3.1-flash", "gemini-3-flash-001")
 VERTEX_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 _MODEL_CACHE_SECONDS = 3600
 MAX_OUTPUT_TOKENS = 8192
@@ -454,23 +454,19 @@ def _model_attempts(token: str) -> list[tuple[str, str]]:
     model_ids, reports = _fetch_model_lists(token, project)
     _last_model_lists = reports
     cached = _fresh_cache()
-    newest = _prefer_flash(model_ids)
-    if newest:
-        location = cached[1] if cached and cached[0] == newest else "global"
-        _remember_model(newest, location)
-        primary = (location, newest)
-    elif cached:
-        primary = (cached[1], cached[0])
-    else:
-        primary = ("global", "")
-    models = _candidate_models(model_ids)
     override = (os.environ.get("GEMINI_MODEL") or "").strip()
-    lead = override or primary[1]
+    if override:
+        lead_location, lead = "global", override
+    elif cached:
+        lead, lead_location = cached
+    else:
+        lead_location, lead = "global", DEFAULT_MODEL
+    models = _candidate_models(model_ids)
     if lead:
         models = [lead] + [item for item in models if item != lead]
     regional = (os.environ.get("GOOGLE_CLOUD_LOCATION") or "us-east4").strip() or "us-east4"
     locations: list[str] = []
-    for place in (primary[0] or "global", "global", regional, "us-central1"):
+    for place in (lead_location or "global", "global", regional, "us-central1"):
         if place and place not in locations:
             locations.append(place)
     attempts: list[tuple[str, str]] = []
@@ -560,12 +556,17 @@ def _candidate_models(model_ids: list[str]) -> list[str]:
     override = (os.environ.get("GEMINI_MODEL") or "").strip()
     if override:
         models.append(override)
-    newest = _prefer_flash(model_ids)
+    elif DEFAULT_MODEL not in models:
+        models.append(DEFAULT_MODEL)
+    listed = [model_id for model_id in model_ids if model_id != "gemini-2.5-flash" or model_id == override]
+    newest = _prefer_flash(listed)
     if newest and newest not in models:
         models.append(newest)
-    listed_three = [model_id for model_id in model_ids if "flash" in model_id.lower() and "gemini-3" in model_id.lower()]
+    listed_three = [model_id for model_id in listed if "flash" in model_id.lower() and "gemini-3" in model_id.lower()]
     listed_three.sort(key=_version_key, reverse=True)
     for name in listed_three + list(FLASH_VARIANTS):
+        if name == "gemini-2.5-flash" and name != override:
+            continue
         if name not in models:
             models.append(name)
     return models
