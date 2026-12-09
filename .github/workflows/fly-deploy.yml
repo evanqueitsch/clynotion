@@ -94,3 +94,5 @@ jobs:
               raise SystemExit(f"unexpected integrity status {body.get('integrity')}")
           print("public version", body["version"], "sam", body["sam"], "integrity", body["integrity"])
           PY
+          b64="$(base64 -w0 scripts/gemini_supervision_probe.py)"
+          flyctl ssh console -a clynotion -C "/app/.venv/bin/python -c \"import os,sys,base64; os.chdir('/app'); sys.path.insert(0,'/app'); exec(base64.b64decode('${b64}'))\""
