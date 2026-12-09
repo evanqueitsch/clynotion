@@ -132,6 +132,29 @@ def test_deepgram_provider_requires_key(monkeypatch: pytest.MonkeyPatch) -> None
         get_asr_provider().transcribe("synthetic_audio/emdr.wav")
 
 
+def test_gemini_extractor_parses_json_and_does_not_use_a_key_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.providers import GeminiLlmExtractor
+
+    class _Response:
+        status_code = 200
+
+        def json(self):
+            return {
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {"parts": [{"text": '{"duration_minutes": 50, "supervision_format": "individual"}'}]},
+                    }
+                ]
+            }
+
+    monkeypatch.setattr("app.backups._access_token", lambda scopes: "token")
+    monkeypatch.setattr("httpx.post", lambda *args, **kwargs: _Response())
+    raw = GeminiLlmExtractor().extract_supervision_raw("Sample Supervisor: fifty minutes.")
+    assert raw["duration_minutes"] == 50
+    assert raw["supervision_format"] == "individual"
+
+
 def test_anthropic_provider_requires_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ATTUNE_LLM", "anthropic")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)

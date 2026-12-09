@@ -40,6 +40,9 @@ class SessionPersistence(ABC):
     @abstractmethod
     def list_ids(self) -> list[str]: ...
 
+    @abstractmethod
+    def delete(self, session_id: str) -> bool: ...
+
 
 class EncryptedMemoryPersistence(SessionPersistence):
     """In-memory store of Fernet ciphertext blobs (never plaintext rows)."""
@@ -69,6 +72,12 @@ class EncryptedMemoryPersistence(SessionPersistence):
 
     def list_ids(self) -> list[str]:
         return list(self._rows.keys())
+
+    def delete(self, session_id: str) -> bool:
+        if session_id not in self._rows:
+            return False
+        del self._rows[session_id]
+        return True
 
 
 def session_persist_path() -> Path:
@@ -147,6 +156,13 @@ class EncryptedFileSessionPersistence(SessionPersistence):
     def list_ids(self) -> list[str]:
         return list(self._rows.keys())
 
+    def delete(self, session_id: str) -> bool:
+        if session_id not in self._rows:
+            return False
+        del self._rows[session_id]
+        self._flush()
+        return True
+
 
 class PostgresSessionPersistence(SessionPersistence):
     """
@@ -172,6 +188,9 @@ class PostgresSessionPersistence(SessionPersistence):
         raise NotImplementedError
 
     def list_ids(self) -> list[str]:
+        raise NotImplementedError
+
+    def delete(self, session_id: str) -> bool:
         raise NotImplementedError
 
 

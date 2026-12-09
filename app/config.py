@@ -101,14 +101,15 @@ def validate_startup_secrets() -> None:
                 "DEEPGRAM_API_KEY", ""
             ).strip():
                 missing.append("DEEPGRAM_API_KEY")
-            if resolve_llm_mode() == "anthropic" and not os.environ.get(
-                "ANTHROPIC_API_KEY", ""
-            ).strip():
-                missing.append("ANTHROPIC_API_KEY")
-            if resolve_llm_mode() == "openai" and not os.environ.get(
-                "OPENAI_API_KEY", ""
-            ).strip():
-                missing.append("OPENAI_API_KEY")
+            try:
+                llm_mode = resolve_llm_mode()
+            except RuntimeError as exc:
+                refused.append(str(exc))
+                llm_mode = ""
+            if llm_mode == "anthropic":
+                refused.append("ATTUNE_LLM=anthropic")
+            if llm_mode == "openai":
+                refused.append("ATTUNE_LLM=openai")
 
     if auth_mode() == "google":
         if not google_configured():

@@ -34,12 +34,12 @@ def _real_mode_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ATTUNE_JWT_SECRET", raising=False)
 
 
-def test_real_mode_defaults_to_deepgram_and_anthropic_not_mock(
+def test_real_mode_defaults_to_deepgram_and_gemini_not_mock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _real_mode_env(monkeypatch)
     assert resolve_asr_mode() == "deepgram"
-    assert resolve_llm_mode() == "anthropic"
+    assert resolve_llm_mode() == "gemini"
 
 
 def test_mock_mode_still_defaults_to_mock(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -80,9 +80,9 @@ def test_provider_modes_reports_mode_and_phi_path(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setenv("ATTUNE_MODE", "real")
     monkeypatch.setenv("ATTUNE_ASR", "deepgram")
-    monkeypatch.setenv("ATTUNE_LLM", "anthropic")
+    monkeypatch.setenv("ATTUNE_LLM", "gemini")
     modes = provider_modes()
-    assert modes == {"mode": "real", "asr": "deepgram", "llm": "anthropic", "phi_path": True}
+    assert modes == {"mode": "real", "asr": "deepgram", "llm": "gemini", "phi_path": True}
 
 
 def test_real_mode_refuses_explicit_mock_asr(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -111,22 +111,31 @@ def test_real_mode_requires_encryption_jwt_and_vendor_keys(
     assert "ATTUNE_DATA_ENCRYPTION_KEY" in msg
     assert "ATTUNE_JWT_SECRET" in msg
     assert "DEEPGRAM_API_KEY" in msg
-    assert "ANTHROPIC_API_KEY" in msg
+    assert "ANTHROPIC_API_KEY" not in msg
 
 
-def test_real_mode_requires_vendor_key_matching_resolved_provider(
+def test_real_mode_refuses_anthropic_and_openai(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.providers import get_llm_extractor
+
     _real_mode_env(monkeypatch)
     monkeypatch.setenv("ATTUNE_DATA_ENCRYPTION_KEY", "k" * 32)
     monkeypatch.setenv("ATTUNE_JWT_SECRET", "s" * 32)
-    monkeypatch.setenv("ATTUNE_LLM", "openai")
-    with pytest.raises(RuntimeError) as exc:
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "fake-deepgram-key")
+    monkeypatch.setenv("ATTUNE_HR_TIME_PERSISTENCE", "file")
+    monkeypatch.setenv("ATTUNE_HR_TIME_DATA_PATH", "/data/hr_time.enc")
+    monkeypatch.setenv("TIME_MAIL_MODE", "off")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-anthropic-key")
+    monkeypatch.setenv("ATTUNE_LLM", "anthropic")
+    with pytest.raises(RuntimeError, match="anthropic"):
         validate_startup_secrets()
-    msg = str(exc.value)
-    assert "DEEPGRAM_API_KEY" in msg
-    assert "OPENAI_API_KEY" in msg
-    assert "ANTHROPIC_API_KEY" not in msg
+    with pytest.raises(RuntimeError, match="anthropic"):
+        get_llm_extractor()
+    monkeypatch.setenv("ATTUNE_LLM", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-openai-key")
+    with pytest.raises(RuntimeError, match="openai"):
+        get_llm_extractor()
 
 
 def test_real_mode_passes_when_fully_configured(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -134,7 +143,7 @@ def test_real_mode_passes_when_fully_configured(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("ATTUNE_DATA_ENCRYPTION_KEY", "k" * 32)
     monkeypatch.setenv("ATTUNE_JWT_SECRET", "s" * 32)
     monkeypatch.setenv("DEEPGRAM_API_KEY", "fake-deepgram-key")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-anthropic-key")
+    monkeypatch.setenv("ATTUNE_LLM", "gemini")
     monkeypatch.setenv("ATTUNE_HR_TIME_PERSISTENCE", "file")
     monkeypatch.setenv("ATTUNE_HR_TIME_DATA_PATH", "/data/hr_time.enc")
     monkeypatch.setenv("TIME_MAIL_MODE", "off")
@@ -146,7 +155,7 @@ def test_real_mode_refuses_in_memory_weekly_hours(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("ATTUNE_DATA_ENCRYPTION_KEY", "k" * 32)
     monkeypatch.setenv("ATTUNE_JWT_SECRET", "s" * 32)
     monkeypatch.setenv("DEEPGRAM_API_KEY", "fake-deepgram-key")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-anthropic-key")
+    monkeypatch.setenv("ATTUNE_LLM", "gemini")
     monkeypatch.setenv("ATTUNE_HR_TIME_PERSISTENCE", "memory")
     with pytest.raises(RuntimeError, match="ATTUNE_HR_TIME_PERSISTENCE=file"):
         validate_startup_secrets()
