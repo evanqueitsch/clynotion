@@ -624,8 +624,8 @@ def _google_message(response: Any) -> str:
     return _redact(text)
 
 
-def _access_token() -> str:
-    """Exchange the Fly machine identity for a short-lived storage token. The token is not logged."""
+def _access_token(scopes: Optional[list[str]] = None) -> str:
+    """Exchange the Fly machine identity for a short-lived token. The token is not logged."""
     try:
         from google.auth import identity_pool
         from google.auth.transport.requests import Request
@@ -644,7 +644,7 @@ def _access_token() -> str:
         token_url=_config(ENV_TOKEN_URL, DEFAULT_TOKEN_URL),
         subject_token_supplier=_FlySupplier(),
         service_account_impersonation_url=_config(ENV_IMPERSONATION_URL, DEFAULT_IMPERSONATION_URL),
-        scopes=[GCS_SCOPE],
+        scopes=list(scopes or [GCS_SCOPE]),
     )
     try:
         creds.refresh(Request())

@@ -188,19 +188,23 @@ def resolve_asr_mode() -> str:
 
 
 def resolve_llm_mode() -> str:
-    """mock|anthropic|openai. Explicit env wins; real mode never silently falls back to mock."""
+    """mock|gemini|anthropic|openai. Real mode defaults to Gemini and never to a non-BAA vendor."""
     explicit = (
         os.environ.get("ATTUNE_LLM") or os.environ.get("ATTUNE_LLM_PROVIDER") or ""
     ).strip().lower()
-    if explicit:
-        return explicit
-    if os.environ.get("ANTHROPIC_API_KEY", "").strip():
-        return "anthropic"
-    if os.environ.get("OPENAI_API_KEY", "").strip():
-        return "openai"
     from app.config import is_real_mode
 
-    return "anthropic" if is_real_mode() else "mock"
+    if is_real_mode():
+        if explicit in {"anthropic", "openai", "claude"}:
+            raise RuntimeError(
+                "Refusing supervision LLM "
+                f"{explicit} in ATTUNE_MODE=real. "
+                "Real mode uses Gemini on Vertex only."
+            )
+        return explicit or "gemini"
+    if explicit:
+        return explicit
+    return "mock"
 
 
 # Back-compat internal aliases (kept private; prefer resolve_asr_mode/resolve_llm_mode).
@@ -340,7 +344,7 @@ def _refuse_mock_in_real_mode(provider_name: str) -> None:
     if is_real_mode():
         raise RuntimeError(
             f"{provider_name} refuses to run under ATTUNE_MODE=real (PHI path). "
-            "Real mode requires a real vendor (deepgram/anthropic/openai), never mock."
+            "Real mode requires Deepgram and Gemini on Vertex, never mock."
         )
 
 
@@ -562,6 +566,109 @@ class OpenAILlmExtractor(LlmExtractor):
         return self._complete(COUPLES_SYSTEM, f"TRANSCRIPT:\n{transcript}")
 
 
+# gemini-2.5-flash is the model already used for H4C resume reading on Vertex.
+# It supports JSON output with thinking turned off, so the reply stays one schema object.
+GEMINI_SUPERVISION_MODEL = "gemini-2.5-flash"
+VERTEX_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
+
+
+class GeminiLlmExtractor(LlmExtractor):
+    """Supervision extraction on Vertex. Keyless Fly workload identity. No key file."""
+
+    def __init__(self) -> None:
+        self._model = (
+            os.environ.get("ATTUNE_LLM_MODEL")
+            or os.environ.get("GEMINI_MODEL")
+            or GEMINI_SUPERVISION_MODEL
+        ).strip() or GEMINI_SUPERVISION_MODEL
+        self._location = (os.environ.get("GOOGLE_CLOUD_LOCATION") or "global").strip() or "global"
+        self._project = (os.environ.get("GOOGLE_CLOUD_PROJECT") or "attune-clynotion").strip()
+
+    def _ask(self, system: str, user: str, *, max_tokens: int) -> str:
+        from app.backups import _access_token
+
+        print(
+            f"supervision_llm provider=gemini model={self._model} location={self._location}",
+            flush=True,
+        )
+        token = _access_token([VERTEX_SCOPE])
+        host = (
+            "https://aiplatform.googleapis.com"
+            if self._location == "global"
+            else f"https://{self._location}-aiplatform.googleapis.com"
+        )
+        url = (
+            f"{host}/v1/projects/{self._project}/locations/{self._location}"
+            f"/publishers/google/models/{self._model}:generateContent"
+        )
+        body = {
+            "systemInstruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": user + "\n\nReturn ONLY valid JSON."}]}],
+            "generationConfig": {
+                "temperature": 0,
+                "maxOutputTokens": max_tokens,
+                "responseMimeType": "application/json",
+                "thinkingConfig": {"thinkingBudget": 0},
+            },
+        }
+        import httpx
+
+        try:
+            response = httpx.post(
+                url,
+                json=body,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=60.0,
+            )
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"Gemini call failed ({type(exc).__name__})") from exc
+        if response.status_code >= 400:
+            reason = ""
+            try:
+                err = response.json().get("error") or {}
+                reason = str(err.get("status") or err.get("message") or "")[:180]
+            except Exception:
+                reason = ""
+            raise RuntimeError(f"Gemini call failed HTTP {response.status_code} {reason}".strip())
+        payload = response.json()
+        candidates = payload.get("candidates") or []
+        if not candidates:
+            raise RuntimeError("Gemini returned no candidates")
+        finish = str(candidates[0].get("finishReason") or "")
+        parts = ((candidates[0].get("content") or {}).get("parts") or [])
+        text = "".join(
+            str(part.get("text") or "")
+            for part in parts
+            if isinstance(part, dict) and not part.get("thought")
+        )
+        if finish == "MAX_TOKENS":
+            raise ValueError("model output truncated (max_tokens) before JSON completed")
+        if not text.strip():
+            raise ValueError("model did not return a JSON object")
+        return text
+
+    def _complete(self, system: str, user: str) -> dict:
+        max_tokens = int(os.environ.get("ATTUNE_LLM_MAX_TOKENS", "4096"))
+        try:
+            return _parse_json_object(self._ask(system, user, max_tokens=max_tokens))
+        except (json.JSONDecodeError, ValueError) as first_err:
+            repaired = self._ask(
+                system,
+                user + _json_repair_suffix(first_err),
+                max_tokens=max(max_tokens, 8192),
+            )
+            return _parse_json_object(repaired)
+
+    def extract_supervision_raw(self, transcript: str) -> dict:
+        return self._complete(SUPERVISION_SYSTEM, f"TRANSCRIPT:\n{transcript}")
+
+    def extract_emdr_raw(self, transcript: str) -> dict:
+        return self._complete(EMDR_SYSTEM, f"TRANSCRIPT:\n{transcript}")
+
+    def extract_couples_raw(self, transcript: str) -> dict:
+        return self._complete(COUPLES_SYSTEM, f"TRANSCRIPT:\n{transcript}")
+
+
 def provider_modes() -> dict[str, object]:
     """Current mode/ASR/LLM (for health + UI). Never includes secrets."""
     from app.config import get_mode, is_real_mode
@@ -590,10 +697,18 @@ def get_asr_provider() -> AsrProvider:
 
 def get_llm_extractor() -> LlmExtractor:
     mode = resolve_llm_mode()
+    from app.config import is_real_mode
+
+    if is_real_mode() and mode in {"anthropic", "openai", "claude"}:
+        raise RuntimeError(
+            f"Refusing to call {mode} for supervision in ATTUNE_MODE=real."
+        )
     if mode == "mock":
         return MockLlmExtractor()
+    if mode == "gemini":
+        return GeminiLlmExtractor()
     if mode == "anthropic":
         return AnthropicLlmExtractor()
     if mode == "openai":
         return OpenAILlmExtractor()
-    raise RuntimeError(f"Unknown ATTUNE_LLM={mode!r}. Use mock|anthropic|openai.")
+    raise RuntimeError(f"Unknown ATTUNE_LLM={mode!r}. Use mock|gemini|anthropic|openai.")

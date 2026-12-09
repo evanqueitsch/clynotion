@@ -126,6 +126,11 @@ class SessionStore:
         self._sessions[session.session_id] = session
         self.persistence.put(session.session_id, _session_payload(session))
 
+    def discard(self, session_id: str) -> bool:
+        """Remove one session. Other stored sessions stay."""
+        self._sessions.pop(session_id, None)
+        return self.persistence.delete(session_id)
+
     def clear(self) -> None:
         self._sessions.clear()
         self.persistence.clear()
